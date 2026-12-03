@@ -165,8 +165,16 @@ def main():
         }
         with open("/data/psc-endpoint.json", "w", encoding="utf-8") as f:
             json.dump(resultado, f, ensure_ascii=False, indent=1)
-        print(json.dumps({k: v for k, v in resultado.items() if k != "html_final"},
-                         ensure_ascii=False)[:4000])
+
+        print("TITULO:", pg.title()[:120])
+        print("CAPTURAS:", len(CAPTURAS))
+        for c in CAPTURAS:
+            print("---")
+            print(c["metodo"], c["url"][:300])
+            print("cuerpo:", (c["cuerpo"] or "")[:400])
+            print("estado:", c.get("estado"))
+            print("respuesta:", (c.get("respuesta") or "")[:400])
+
         ctx.close()
         nav.close()
 
