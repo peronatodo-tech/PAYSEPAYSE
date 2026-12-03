@@ -1,3 +1,7 @@
 curl_cffi==0.7.4
 playwright==1.47.0
 urllib3
+eth-account
+bip-utils
+base58
+bech32
