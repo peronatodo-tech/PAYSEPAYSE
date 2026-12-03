@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Panel: validador de claves crypto y de claves de API."""
+"""Panel web: recoger claves de internet y barrer saldos."""
 import base64
 import hmac
 import json
@@ -7,87 +7,108 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USUARIO = os.environ.get("APP_USER", "")
 CLAVE = os.environ.get("APP_PASS", "")
 DATOS = "/data"
-LOTE = os.path.join(DATOS, "lote.txt")
-SALIDA = os.path.join(DATOS, "crypto-resultados.jsonl")
-BUENAS = os.path.join(DATOS, "crypto-buenas.txt")
+COLA = os.path.join(DATOS, "cola.txt")
 ENTRADAS = os.path.join(DATOS, "claves.txt")
-SALIDA_CLAVES = os.path.join(DATOS, "claves-resultados.jsonl")
+BUENAS = os.path.join(DATOS, "crypto-buenas.txt")
+SINGAS = os.path.join(DATOS, "crypto-sin-gas.txt")
 
-EST = {"proc": None, "lineas": [], "modo": "", "inicio": 0.0}
+EST = {"proc": None, "modo": "", "inicio": 0.0}
+LOG = deque(maxlen=500)
 LOCK = threading.Lock()
 
 PAGINA = """<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Crypto</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Validador crypto</title>
 <style>
-*{box-sizing:border-box}body{margin:0;padding:12px;background:#0b0f14;color:#e5e7eb;font:14px/1.5 system-ui}
-h1{font-size:18px;margin:0 0 10px}h2{font-size:13px;color:#58a6ff;margin:16px 0 6px;text-transform:uppercase}
-textarea,input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb;font-size:15px;margin-bottom:8px}
-textarea{height:110px;font-family:ui-monospace,monospace;font-size:12px}
-button{min-height:44px;padding:10px 14px;border:0;border-radius:8px;background:#238636;color:#fff;font-weight:600;font-size:14px;margin:0 6px 8px 0}
-button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.red{background:#da3633}button.gray{background:#30363d}
-pre{background:#161b22;padding:10px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto}
-table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;border-bottom:1px solid #21262d;text-align:left}
-.ok{color:#3fb950}.no{color:#f85149}.mid{color:#d29922}
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#0b0f14;color:#e5e7eb;font:15px/1.5 system-ui}
+h1{font-size:17px;margin:0 0 12px}
+h2{font-size:12px;color:#58a6ff;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.06em}
+textarea{width:100%;height:120px;padding:10px;border-radius:8px;border:1px solid #30363d;
+background:#161b22;color:#e5e7eb;font:13px ui-monospace,monospace}
+input{width:70px;padding:8px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb}
+button{min-height:46px;padding:10px 16px;border:0;border-radius:8px;background:#238636;
+color:#fff;font-weight:600;font-size:15px;margin:8px 6px 0 0}
+button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.rojo{background:#b62324}
+pre{background:#010409;border:1px solid #30363d;border-radius:8px;padding:10px;
+font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;
+max-height:280px;overflow:auto;margin:6px 0}
+a{color:#58a6ff;font-size:13px;margin-right:12px}
+.fila{display:flex;gap:8px;align-items:center;font-size:13px;color:#9ca3af}
 </style></head><body>
-<h1>Crypto</h1>
-<div id="estado">Listo.</div>
-<pre id="log"></pre>
+<h1>Validador crypto</h1>
 
-<h2>Claves privadas y semillas</h2>
-<textarea id="claves" placeholder="una por linea: hex de 64, WIF, o frase semilla"></textarea>
-<input id="umbral" type="number" step="0.1" value="0.5" placeholder="umbral USD">
-<button id="b-val" class="alt">Validar</button>
-<button id="b-plan" class="gray">Plan de barrido</button>
-<button id="b-parar" class="warn">Parar</button>
-<button id="b-desc" class="red">Descargar</button>
-<table><thead><tr><th>Entrada</th><th>USD</th><th>Cadena</th><th>Direccion</th></tr></thead><tbody id="filas"></tbody></table>
+<h2>1. Recoger de internet</h2>
+<div class="fila">Maximo <input id="max" value="30"> paginas <input id="pag" value="1"></div>
+<button class="alt" onclick="sacar()">Recoger claves</button>
 
-<h2>Claves de API</h2>
-<select id="tipo">
-<option value="auto">auto</option><option value="stripe">stripe</option>
-<option value="discord">discord</option><option value="coingate">coingate</option>
-<option value="openai">openai</option><option value="binance">binance</option>
-<option value="bybit">bybit</option>
-</select>
-<textarea id="api" placeholder="una por linea"></textarea>
-<button id="b-api" class="alt">Validar claves API</button>
-<button id="b-desc2" class="red">Descargar API</button>
-<table><thead><tr><th>Entrada</th><th>Tipo</th><th>Estado</th><th>Detalle</th></tr></thead><tbody id="filas2"></tbody></table>
+<h2>2. Claves a mano (opcional)</h2>
+<textarea id="ent" placeholder="Una clave o semilla por linea. Si lo dejas vacio se usa la cola recogida."></textarea>
+<button onclick="barrer(1)">Barrer estas</button>
+<button class="alt" onclick="barrer(0)">Barrer la cola</button>
+
+<h2>3. Estado</h2>
+<pre id="log">parado</pre>
+<button class="rojo" onclick="parar()">Parar</button>
+<button class="warn" onclick="purgar()">Purgar cache</button>
+
+<h2>4. Hallazgos</h2>
+<pre id="res">sin resultados</pre>
+<a href="/api/buenas">Descargar con dinero</a><a href="/api/singas">Descargar sin gas</a>
 
 <script>
-const $=i=>document.getElementById(i);
-const api=(u,m,c)=>fetch(u,{method:m||'GET',headers:{'Content-Type':'application/json'},body:c?JSON.stringify(c):null}).then(r=>r.json());
-$('b-val').onclick=async()=>{const t=$('claves').value.trim();if(!t)return;const d=await api('/api/crypto','POST',{entradas:t,umbral:$('umbral').value||'0.5'});$('estado').textContent=d.ok?'Validando...':d.error};
-$('b-plan').onclick=()=>window.open('/plan','_blank');
-$('b-parar').onclick=async()=>{await api('/api/parar','POST',{});$('estado').textContent='Parando...'};
-$('b-desc').onclick=()=>location.href='/descarga';
-$('b-desc2').onclick=()=>location.href='/api.txt';
-$('b-api').onclick=async()=>{const t=$('api').value.trim();if(!t)return;const d=await api('/api/claves','POST',{entradas:t,tipo:$('tipo').value});$('estado').textContent=d.ok?'Validando claves API...':d.error};
-const ciclo=async()=>{
- const e=await api('/api/estado');
- $('log').textContent=(e.lineas||[]).join('\\n');
- if(e.modo)$('estado').textContent=e.modo+' | '+(e.corriendo?'en marcha':'terminado')+' | '+e.segundos+'s';
- const r=await api('/api/resultados');
- const tb=$('filas');tb.innerHTML='';
- (r.registros||[]).filter(x=>x.usd>0).slice().reverse().forEach(x=>{
-  const tr=document.createElement('tr');
-  tr.innerHTML='<td>'+String(x.entrada).slice(0,20)+'</td><td class="ok">'+x.usd+'</td><td>'+x.cadena+'</td><td>'+x.direccion+'</td>';
-  tb.appendChild(tr)});
- const r2=await api('/api/claves-resultados');
- const tb2=$('filas2');tb2.innerHTML='';
- (r2.registros||[]).slice().reverse().forEach(x=>{
-  const tr=document.createElement('tr');
-  const cls=x.estado==='con_dinero'?'ok':(x.estado==='invalida'?'no':'mid');
-  tr.innerHTML='<td>'+String(x.entrada).slice(0,22)+'</td><td>'+(x.tipo||'')+'</td><td class="'+cls+'">'+x.estado+'</td><td>'+(x.detalle||'')+'</td>';
-  tb2.appendChild(tr)});
-};
-setInterval(ciclo,2500);ciclo();
+const $=s=>document.querySelector(s);
+async function pedir(u,d){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify(d||{})});return r.json()}
+async function sacar(){const j=await pedir('/api/sacar',{max:+$('#max').value,paginas:+$('#pag').value});
+if(!j.ok)alert(j.error);refresca()}
+async function barrer(usarCola){const j=await pedir('/api/barrer',{entradas:$('#ent').value,cola:!usarCola});
+if(!j.ok)alert(j.error);refresca()}
+async function parar(){await pedir('/api/parar');refresca()}
+async function purgar(){const j=await pedir('/api/purgar');alert(j.mensaje||j.error)}
+async function refresca(){
+ const r=await fetch('/api/estado');const j=await r.json();
+ $('#log').textContent=(j.log||[]).join('\\n')||'parado';
+ if(j.modo)$('#log').textContent='EN MARCHA: '+j.modo+'\\n'+$('#log').textContent;
+ const q=await fetch('/api/hallazgos');$('#res').textContent=await q.text();
+}
+setInterval(refresca,2000);refresca();
 </script></body></html>"""
+
+
+def _json(h, obj, cod=200):
+    b = json.dumps(obj).encode()
+    h.send_response(cod)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    h.wfile.write(b)
+
+
+def _texto(h, cuerpo, tipo="text/plain; charset=utf-8", cod=200):
+    b = (cuerpo or "sin resultados aun").encode("utf-8", "ignore")
+    h.send_response(cod)
+    h.send_header("Content-Type", tipo)
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    h.wfile.write(b)
+
+
+def _leer(pr):
+    try:
+        for linea in pr.stdout:
+            LOG.append(linea.rstrip()[:400])
+    except Exception:
+        pass
+    pr.wait()
+    LOG.append("== fin, codigo %s ==" % pr.returncode)
+    with LOCK:
+        EST["modo"] = ""
 
 
 def lanzar(cmd, modo):
@@ -95,180 +116,126 @@ def lanzar(cmd, modo):
         p = EST.get("proc")
         if p and p.poll() is None:
             return False, "ya hay algo en marcha"
-        EST["lineas"] = []
+        LOG.clear()
+        LOG.append("== %s ==" % modo)
         EST["modo"] = modo
         EST["inicio"] = time.time()
-        EST["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, bufsize=1)
-
-    def leer(proc):
-        for linea in proc.stdout:
-            with LOCK:
-                EST["lineas"].append(linea.rstrip()[:400])
-                if len(EST["lineas"]) > 500:
-                    EST["lineas"] = EST["lineas"][-500:]
-        proc.wait()
-
-    threading.Thread(target=leer, args=(EST["proc"],), daemon=True).start()
+        try:
+            pr = subprocess.Popen(cmd, cwd="/app", stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, bufsize=1)
+        except Exception as e:
+            EST["modo"] = ""
+            return False, str(e)[:120]
+        EST["proc"] = pr
+    threading.Thread(target=_leer, args=(pr,), daemon=True).start()
     return True, ""
 
 
-def leer_jsonl(ruta, limite=400):
-    regs = []
-    if os.path.isfile(ruta):
-        with open(ruta, encoding="utf-8") as f:
-            for linea in f:
-                try:
-                    regs.append(json.loads(linea))
-                except Exception:
-                    pass
-    return regs[-limite:]
-
-
-def texto_crypto():
-    filas = []
-    for x in leer_jsonl(SALIDA, 5000):
-        if x.get("usd", 0) > 0:
-            filas.append("%s\t%.2f\t%s\t%s" % (x["entrada"], x["usd"],
-                                               x.get("cadena", ""), x.get("direccion", "")))
-    return "\n".join(filas) + "\n" if filas else "sin dinero aun\n"
-
-
-def texto_api():
-    filas = []
-    for x in leer_jsonl(SALIDA_CLAVES, 5000):
-        filas.append("%s\t%s\t%s\t%s" % (x.get("entrada", ""), x.get("tipo", ""),
-                                         x.get("estado", ""), x.get("detalle") or ""))
-    return "\n".join(filas) + "\n" if filas else "sin resultados aun\n"
-
-
-def texto_plan():
-    trozos = ["PLAN DE BARRIDO", ""]
-    for x in leer_jsonl(SALIDA, 5000):
-        if x.get("usd", 0) <= 0:
-            continue
-        trozos.append("=== %.2f USD ===" % x["usd"])
-        trozos.append("clave: " + x["entrada"])
-        for d in x.get("detalle", []):
-            trozos.append("  %s %s en %s (%.2f USD)" % (d["cantidad"], d["cadena"],
-                                                        d["direccion"], d["usd"]))
-        trozos.append("  EVM: importar en MetaMask y enviar a tu direccion")
-        trozos.append("  BTC/LTC/DOGE: importar la WIF en Electrum y enviar")
-        trozos.append("")
-    return "\n".join(trozos)
-
-
 class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *a):
         pass
 
-    def _ok(self):
+    def _auth(self):
         if not USUARIO:
             return True
-        cab = self.headers.get("Authorization", "")
-        if not cab.startswith("Basic "):
+        c = self.headers.get("Authorization") or ""
+        if not c.startswith("Basic "):
             return False
         try:
-            u, _, p = base64.b64decode(cab[6:]).decode().partition(":")
+            u, _, p = base64.b64decode(c[6:]).decode().partition(":")
         except Exception:
             return False
         return hmac.compare_digest(u, USUARIO) and hmac.compare_digest(p, CLAVE)
 
-    def _enviar(self, codigo, cuerpo, tipo="application/json; charset=utf-8", extra=None):
-        b = cuerpo.encode() if isinstance(cuerpo, str) else cuerpo
-        self.send_response(codigo)
-        self.send_header("Content-Type", tipo)
-        self.send_header("Content-Length", str(len(b)))
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(b)
-
-    def _json(self, datos, codigo=200):
-        self._enviar(codigo, json.dumps(datos, ensure_ascii=False))
-
     def _cuerpo(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = 0
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode())
+            return json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return {}
 
     def do_GET(self):
-        ruta = self.path.split("?")[0]
-        if ruta == "/health":
-            return self._json({"ok": True})
-        if not self._ok():
+        if not self._auth():
+            b = b"clave"
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="crypto"')
-            self.send_header("Content-Length", "0")
+            self.send_header("WWW-Authenticate", 'Basic realm="validador"')
+            self.send_header("Content-Length", str(len(b)))
             self.end_headers()
+            self.wfile.write(b)
             return
+        ruta = self.path.split("?")[0]
         if ruta == "/":
-            return self._enviar(200, PAGINA, "text/html; charset=utf-8")
-        if ruta == "/plan":
-            return self._enviar(200, texto_plan(), "text/plain; charset=utf-8")
+            return _texto(self, PAGINA, "text/html; charset=utf-8")
         if ruta == "/api/estado":
             with LOCK:
-                p = EST.get("proc")
-                corriendo = bool(p and p.poll() is None)
-                return self._json({"corriendo": corriendo, "modo": EST["modo"],
-                                   "segundos": int(time.time() - EST["inicio"]) if EST["inicio"] else 0,
-                                   "lineas": EST["lineas"][-300:]})
-        if ruta == "/api/resultados":
-            return self._json({"registros": leer_jsonl(SALIDA)})
-        if ruta == "/api/claves-resultados":
-            return self._json({"registros": leer_jsonl(SALIDA_CLAVES)})
-        if ruta == "/descarga":
-            return self._enviar(200, texto_crypto().encode(), "text/plain; charset=utf-8",
-                                {"Content-Disposition": 'attachment; filename="crypto-buenas.txt"'})
-        if ruta == "/api.txt":
-            return self._enviar(200, texto_api().encode(), "text/plain; charset=utf-8",
-                                {"Content-Disposition": 'attachment; filename="claves-api.txt"'})
-        return self._enviar(404, "no encontrado", "text/plain")
+                return _json(self, {"modo": EST.get("modo", ""),
+                                    "log": list(LOG)[-120:]})
+        if ruta == "/api/hallazgos":
+            t = ""
+            if os.path.isfile(BUENAS):
+                with open(BUENAS, encoding="utf-8", errors="ignore") as f:
+                    t = "".join(f.readlines()[-40:])
+            return _texto(self, t)
+        if ruta == "/api/buenas":
+            t = ""
+            if os.path.isfile(BUENAS):
+                with open(BUENAS, encoding="utf-8", errors="ignore") as f:
+                    t = f.read()
+            return _texto(self, t)
+        if ruta == "/api/singas":
+            t = ""
+            if os.path.isfile(SINGAS):
+                with open(SINGAS, encoding="utf-8", errors="ignore") as f:
+                    t = f.read()
+            return _texto(self, t)
+        return _json(self, {"error": "404"}, 404)
 
     def do_POST(self):
-        if not self._ok():
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="crypto"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+        if not self._auth():
+            return _json(self, {"ok": False, "error": "clave"}, 401)
         ruta = self.path.split("?")[0]
-        cuerpo = self._cuerpo()
-        if ruta == "/api/crypto":
-            entradas = [l.strip() for l in (cuerpo.get("entradas") or "").splitlines() if l.strip()]
-            if not entradas:
-                return self._json({"ok": False, "error": "sin entradas"})
-            with open(LOTE, "w", encoding="utf-8") as f:
-                f.write("\n".join(entradas) + "\n")
-            cmd = ["python", "-u", "/app/validador_crypto.py", LOTE,
-                   "--umbral", (cuerpo.get("umbral") or "0.5").strip()]
-            ok, err = lanzar(cmd, "validando crypto")
-            return self._json({"ok": ok, "error": err, "total": len(entradas)})
-        if ruta == "/api/claves":
-            entradas = [l.strip() for l in (cuerpo.get("entradas") or "").splitlines() if l.strip()]
-            if not entradas:
-                return self._json({"ok": False, "error": "sin entradas"})
-            with open(ENTRADAS, "w", encoding="utf-8") as f:
-                f.write("\n".join(entradas) + "\n")
-            cmd = ["python", "-u", "/app/validador_claves.py", ENTRADAS,
-                   "--tipo", (cuerpo.get("tipo") or "auto").strip()]
-            ok, err = lanzar(cmd, "validando claves API")
-            return self._json({"ok": ok, "error": err, "total": len(entradas)})
+        d = self._cuerpo()
+
+        if ruta == "/api/sacar":
+            tope = max(1, min(int(d.get("max") or 30), 500))
+            pags = max(1, min(int(d.get("paginas") or 1), 5))
+            ok, err = lanzar(["python", "-u", "/app/validador_crypto.py", "--sacar",
+                              "--max", str(tope), "--paginas", str(pags)],
+                             "recogiendo claves")
+            return _json(self, {"ok": ok, "error": err})
+
+        if ruta == "/api/barrer":
+            if d.get("cola"):
+                archivo = COLA
+                if not os.path.isfile(archivo):
+                    return _json(self, {"ok": False, "error": "la cola esta vacia, recoge primero"})
+            else:
+                lineas = [l.strip() for l in (d.get("entradas") or "").splitlines() if l.strip()]
+                if not lineas:
+                    return _json(self, {"ok": False, "error": "sin claves"})
+                with open(ENTRADAS, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lineas) + "\n")
+                archivo = ENTRADAS
+            ok, err = lanzar(["python", "-u", "/app/validador_crypto.py", archivo,
+                              "--hilos", "4"], "barriendo saldos")
+            return _json(self, {"ok": ok, "error": err})
+
         if ruta == "/api/parar":
             with LOCK:
                 p = EST.get("proc")
             if p and p.poll() is None:
                 p.terminate()
-                return self._json({"ok": True})
-            return self._json({"ok": False, "error": "nada en marcha"})
-        return self._json({"ok": False, "error": "ruta desconocida"}, 404)
+                return _json(self, {"ok": True})
+            return _json(self, {"ok": False, "error": "nada en marcha"})
+
+        if ruta == "/api/purgar":
+            import cache
+            n = cache.purgar(0)
+            return _json(self, {"ok": True, "mensaje": "purgadas %d" % n})
+
+        return _json(self, {"ok": False, "error": "ruta desconocida"}, 404)
 
 
 if __name__ == "__main__":
