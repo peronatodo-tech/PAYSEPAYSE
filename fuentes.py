@@ -7,13 +7,15 @@ import sys
 import time
 from urllib.parse import quote
 
+from bip_utils import Bip39SeedGenerator
+
 import transporte
 
 COLA = "/data/cola.txt"
 VISTOS = "/data/vistos.txt"
 
 HEX64 = re.compile(r"\b(?:0x)?[0-9a-fA-F]{64}\b")
-WIF = re.compile(r"\b[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}\b")
+WIF = re.compile(r"\b[5KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b")
 SEMILLA = re.compile(r"\b[a-z]{3,8}(?: [a-z]{3,8}){11,23}\b")
 
 CONSULTAS_GH = [
@@ -45,14 +47,26 @@ def limpiar(f):
     return t.replace("\\n", " ").replace('\\"', '"').replace("\\/", "/")
 
 
+def semilla_valida(m):
+    try:
+        Bip39SeedGenerator(m).Generate()
+        return True
+    except Exception:
+        return False
+
+
 def extraer(texto):
     t = limpiar(texto)
     salida = []
-    for rx in (HEX64, WIF, SEMILLA):
+    for rx in (HEX64, WIF):
         for m in rx.findall(t):
             m = m.strip().strip("'\"`,;()")
             if m and m not in BASURA:
                 salida.append(m)
+    for m in SEMILLA.findall(t):
+        m = m.strip().strip("'\"`,;()")
+        if m and m not in BASURA and semilla_valida(m):
+            salida.append(m)
     return salida
 
 
@@ -147,6 +161,8 @@ def recolectar(paginas, tope, reg=print):
         if token:
             reg("fuente: busqueda de codigo de GitHub")
             for consulta in CONSULTAS_GH:
+                if añadidas >= tope:
+                    break
                 for pagina in range(1, paginas + 1):
                     if añadidas >= tope:
                         break
