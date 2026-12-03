@@ -1,15 +1,20 @@
 services:
-  - type: worker
+  - type: web
     name: psc-validador
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
     plan: standard
     region: frankfurt
+    healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
+      - key: APP_USER
+        value: admin
+      - key: APP_PASS
+        sync: false
     disk:
       name: datos
       mountPath: /data
