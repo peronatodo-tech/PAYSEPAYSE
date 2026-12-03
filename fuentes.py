@@ -2,7 +2,6 @@
 """Recolecta claves privadas y semillas de fuentes publicas hacia la cola.
 
 Uso: python3 /app/fuentes.py [--paginas 2] [--max 300]
-GITHUB_TOKEN activa la busqueda de codigo de GitHub (opcional).
 """
 import html
 import os
@@ -21,16 +20,15 @@ WIF = re.compile(r"\b[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}\b")
 SEMILLA = re.compile(r"\b[a-z]{3,8}(?: [a-z]{3,8}){11,23}\b")
 
 CONSULTAS = [
-    '"privateKey": "0x',
-    "PRIVATE_KEY=0x",
-    "const privateKey = '0x",
-    '"mnemonic": "',
-    'mnemonic = "',
-    '"secretPhrase": "',
+    "privateKey",
+    "PRIVATE_KEY",
+    "secretPhrase",
+    "mnemonic",
     "abandon abandon abandon abandon",
 ]
 
 BASURA = {"0" * 64, "0" * 63 + "1", " ".join(["abandon"] * 11 + ["about"])}
+CAB = {"Accept": "application/json", "Referer": "https://grep.app/"}
 
 
 def arg(nombre, defecto=None):
@@ -45,8 +43,7 @@ def arg(nombre, defecto=None):
 def limpiar(fragmento):
     t = re.sub(r"<[^>]+>", " ", fragmento or "")
     t = html.unescape(t)
-    t = t.replace("\\n", " ").replace('\\"', '"').replace("\\/", "/").replace("\\u0026", "&")
-    return t
+    return t.replace("\\n", " ").replace('\\"', '"').replace("\\/", "/")
 
 
 def extraer(texto):
@@ -60,37 +57,57 @@ def extraer(texto):
     return salida
 
 
-def grepapp(consulta, pagina):
+def grepapp(consulta, pagina, reg):
     url = "https://grep.app/api/search?q=%s&page=%d" % (quote(consulta), pagina)
-    try:
-        r = transporte.pedir(url, plazo=20)
-        if r.codigo != 200:
+    for intento in range(3):
+        try:
+            r = transporte.pedir(url, plazo=20, cabeceras=CAB)
+            if r.codigo == 200:
+                j = r.json() or {}
+                salida = []
+                for h in ((j.get("hits") or {}).get("hits") or []):
+                    salida.extend(extraer((h.get("content") or {}).get("snippet")))
+                reg("grepapp %-22s p%d  estado 200  %d" % (consulta[:22], pagina, len(salida)))
+                return salida
+            reg("grepapp %-22s p%d  estado %d" % (consulta[:22], pagina, r.codigo))
+            if r.codigo in (403, 429):
+                time.sleep(3 + intento * 3)
+                continue
             return []
-        j = r.json() or {}
-        salida = []
-        for h in ((j.get("hits") or {}).get("hits") or []):
-            salida.extend(extraer((h.get("content") or {}).get("snippet")))
-        return salida
-    except Exception:
-        return []
+        except Exception as e:
+            reg("grepapp %-22s p%d  fallo %s" % (consulta[:22], pagina, str(e)[:60]))
+            time.sleep(2)
+    return []
 
 
-def github(consulta, token, pagina):
-    url = ("https://api.github.com/search/code?q=%s&per_page=50&page=%d"
-           % (quote(consulta), pagina))
+def gists(pagina, reg):
+    url = "https://api.github.com/gists/public?per_page=100&page=%d" % pagina
     try:
-        r = transporte.pedir(url, plazo=20,
-                             cabeceras={"Accept": "application/vnd.github.text-match+json",
-                                        "Authorization": "Bearer " + token})
+        r = transporte.pedir(url, plazo=25,
+                             cabeceras={"Accept": "application/vnd.github+json"})
         if r.codigo != 200:
+            reg("gists p%d  estado %d" % (pagina, r.codigo))
             return []
-        j = r.json() or {}
         salida = []
-        for it in (j.get("items") or []):
-            for tm in (it.get("text_matches") or []):
-                salida.extend(extraer(tm.get("fragment")))
+        for g in (r.json() or []):
+            for nombre, f in (g.get("files") or {}).items():
+                if (f.get("size") or 0) > 80000:
+                    continue
+                if not re.search(r"\.(txt|json|env|js|ts|py|md|ya?ml)$", nombre, re.I):
+                    continue
+                raw = f.get("raw_url")
+                if not raw:
+                    continue
+                try:
+                    rr = transporte.pedir(raw, plazo=15)
+                    if rr.codigo == 200:
+                        salida.extend(extraer(rr.texto))
+                except Exception:
+                    pass
+        reg("gists  p%d  estado 200  %d" % (pagina, len(salida)))
         return salida
-    except Exception:
+    except Exception as e:
+        reg("gists  p%d  fallo %s" % (pagina, str(e)[:60]))
         return []
 
 
@@ -105,45 +122,47 @@ def cargar_vistos():
     return s
 
 
-def recolectar(paginas, tope):
+def recolectar(paginas, tope, reg=print):
     vistos = cargar_vistos()
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    motores = [("grepapp", grepapp)]
-    if token:
-        motores.append(("github", github))
-
     añadidas = 0
-    revisadas = 0
     with open(COLA, "a", encoding="utf-8") as cola, \
-         open(VISTOS, "a", encoding="utf-8") as reg:
+         open(VISTOS, "a", encoding="utf-8") as marca:
+        def meter(lista):
+            nonlocal añadidas
+            for cand in lista:
+                if añadidas >= tope:
+                    return
+                if cand in vistos:
+                    continue
+                vistos.add(cand)
+                cola.write(cand + "\n")
+                marca.write(cand + "\n")
+                añadidas += 1
+            cola.flush()
+            marca.flush()
+
         for consulta in CONSULTAS:
-            for motor, fn in motores:
-                for pagina in range(1, paginas + 1):
-                    if añadidas >= tope:
-                        return añadidas
-                    lote = (fn(consulta, pagina) if motor == "grepapp"
-                            else fn(consulta, token, pagina))
-                    revisadas += len(lote)
-                    for cand in lote:
-                        if cand in vistos:
-                            continue
-                        vistos.add(cand)
-                        cola.write(cand + "\n")
-                        reg.write(cand + "\n")
-                        añadidas += 1
-                        if añadidas >= tope:
-                            break
-                    print("%-10s %-34s p%d  +%d" % (motor, consulta[:34], pagina, añadidas),
-                          flush=True)
-                    time.sleep(1.2)
+            for pagina in range(1, paginas + 1):
+                if añadidas >= tope:
+                    break
+                meter(grepapp(consulta, pagina, reg))
+                time.sleep(1.5)
+
+        if añadidas == 0:
+            reg("grep.app sin resultados, probando gists")
+            for pagina in range(1, 4):
+                if añadidas >= tope:
+                    break
+                meter(gists(pagina, reg))
+                time.sleep(1)
+
+    reg("total añadidas %d" % añadidas)
     return añadidas
 
 
 def main():
-    tope = int(arg("--max", "300"))
-    paginas = int(arg("--paginas", "2"))
-    n = recolectar(paginas, tope)
-    print("total añadidas %d, cola en %s" % (n, COLA))
+    recolectar(int(arg("--paginas", "2")), int(arg("--max", "300")))
+    print("cola en %s" % COLA)
 
 
 if __name__ == "__main__":
