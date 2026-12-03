@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Deriva direcciones de claves y semillas, y valora el saldo real en USD.
+"""Deriva direcciones de claves privadas y semillas, y busca saldo real en USD.
 
 Cubre BTC, LTC, DOGE, BCH, ETH, BSC, Polygon, Arbitrum, Base, Optimism, TRON y SOL.
 Comprueba moneda nativa y tokens USDT/USDC/DAI/BUSD.
 
 Uso: python3 /app/validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]
+     python3 /app/validador_crypto.py --probar
 Entrada: clave hex de 64, WIF, o frase semilla de 12/24 palabras.
 """
 import concurrent.futures as cf
@@ -19,8 +20,9 @@ from datetime import datetime, timezone
 
 import base58
 import transporte
+from bech32 import bech32_encode, convertbits
 from bip_utils import (Bip39SeedGenerator, Bip44, Bip44Changes, Bip44Coins,
-                       Bip49, Bip49Coins, Bip84, Bip84Coins, WifDecoder)
+                       Bip49, Bip49Coins, Bip84, Bip84Coins)
 from eth_account import Account
 from eth_keys import keys as ekeys
 from eth_utils import keccak
@@ -61,6 +63,9 @@ IDS_PRECIO = {"BTC": "bitcoin", "LTC": "litecoin", "DOGE": "dogecoin",
 
 PRECIOS = {}
 _PL = threading.Lock()
+
+SIMBOLO = {"ETH": "ETH", "BSC": "BNB", "POLYGON": "POL", "ARBITRUM": "ETH",
+           "BASE": "ETH", "OPTIMISM": "ETH", "TRON": "TRX", "SOL": "SOL"}
 
 
 def arg(nombre, defecto=None):
@@ -109,26 +114,45 @@ def anotar(r):
             os.fsync(f.fileno())
 
 
-def btc_like(clave_hex, net_ver):
+def comprimir(pub64):
+    """Clave publica de 64 bytes (X||Y) a formato comprimido de 33 bytes."""
+    x, y = pub64[:32], pub64[32:]
+    return bytes([2 + (y[-1] & 1)]) + x
+
+
+def hash160(b):
+    return hashlib.new("ripemd160", hashlib.sha256(b).digest()).digest()
+
+
+def p2pkh(clave_hex, net_ver):
+    """Direccion P2PKH desde la CLAVE PRIVADA, derivando antes la publica."""
     pk = bytes.fromhex(clave_hex)
-    pub = ekeys.PrivateKey(pk).public_key.to_bytes()
-    x, y = pub[:32], pub[32:]
-    comp = bytes([2 + (y[-1] & 1)]) + x
-    h = hashlib.new("ripemd160", hashlib.sha256(comp).digest()).digest()
-    return base58.b58encode_check(net_ver + h).decode()
+    pub = comprimir(ekeys.PrivateKey(pk).public_key.to_bytes())
+    return base58.b58encode_check(net_ver + hash160(pub)).decode()
+
+
+def p2wpkh(clave_hex, hrp):
+    """Direccion bech32 P2WPKH desde la CLAVE PRIVADA."""
+    pk = bytes.fromhex(clave_hex)
+    pub = comprimir(ekeys.PrivateKey(pk).public_key.to_bytes())
+    return bech32_encode(hrp, [0] + convertbits(hash160(pub), 8, 5))
 
 
 def direcciones_de(entrada):
     """Devuelve lista de (cadena, direccion, material_para_barrido)."""
     out = []
+    entrada = entrada.strip()
+
     if HEX64.match(entrada):
         clave = entrada.replace("0x", "").lower()
         pk = bytes.fromhex(clave)
         pub = ekeys.PrivateKey(pk).public_key.to_bytes()
-        out.append(("BTC", btc_like(clave, b"\x00"), clave))
-        out.append(("LTC", btc_like(clave, b"\x30"), clave))
-        out.append(("DOGE", btc_like(clave, b"\x1e"), clave))
-        out.append(("BCH", btc_like(clave, b"\x00"), clave))
+        out.append(("BTC", p2pkh(clave, b"\x00"), clave))
+        out.append(("BTC-bech32", p2wpkh(clave, "bc"), clave))
+        out.append(("LTC", p2pkh(clave, b"\x30"), clave))
+        out.append(("LTC-bech32", p2wpkh(clave, "ltc"), clave))
+        out.append(("DOGE", p2pkh(clave, b"\x1e"), clave))
+        out.append(("BCH", p2pkh(clave, b"\x00"), clave))
         evm = Account.from_key(pk).address
         for red in REDES_EVM:
             out.append((red, evm, clave))
@@ -136,34 +160,53 @@ def direcciones_de(entrada):
         return out
 
     if WIF.match(entrada):
-        dec = WifDecoder.Decode(entrada)
-        clave = dec.KeyObject().Raw().hex()
+        bruto = base58.b58decode_check(entrada)
+        clave = (bruto[1:33] if bruto[0] in (0x80, 0xef) else bruto[:32]).hex()
         return direcciones_de(clave)
 
     if SEMILLA.match(entrada.lower()):
-        m = entrada.lower()
-        seed = Bip39SeedGenerator(m).Generate()
-        out.append(("BTC", Bip84.FromSeed(seed, Bip84Coins.BITCOIN)
-                    .Purpose().Coin().Account(0).Change(Bip44Changes.CHAIN_EXT)
-                    .AddressIndex(0).PublicKey().ToAddress(), "seed"))
-        out.append(("BTC-p2sh", Bip49.FromSeed(seed, Bip49Coins.BITCOIN)
-                    .Purpose().Coin().Account(0).Change(Bip44Changes.CHAIN_EXT)
-                    .AddressIndex(0).PublicKey().ToAddress(), "seed"))
-        for cadena, coin in (("LTC", Bip44Coins.LITECOIN), ("DOGE", Bip44Coins.DOGECOIN),
-                             ("BCH", Bip44Coins.BITCOIN_CASH), ("TRON", Bip44Coins.TRON),
-                             ("SOL", Bip44Coins.SOLANA)):
+        m = " ".join(entrada.lower().split())
+        try:
+            seed = Bip39SeedGenerator(m).Generate()
+        except Exception:
+            return []
+
+        for i in range(3):
+            for etiqueta, clase, coin in (("BTC", Bip44, Bip44Coins.BITCOIN),
+                                          ("BTC-p2sh", Bip49, Bip49Coins.BITCOIN),
+                                          ("BTC-bech32", Bip84, Bip84Coins.BITCOIN)):
+                try:
+                    a = (clase.FromSeed(seed, coin).Purpose().Coin().Account(0)
+                         .Change(Bip44Changes.CHAIN_EXT).AddressIndex(i)
+                         .PublicKey().ToAddress())
+                    out.append((etiqueta, a, m))
+                except Exception:
+                    pass
+
+        try:
+            out.append(("LTC-bech32", Bip84.FromSeed(seed, Bip84Coins.LITECOIN)
+                        .Purpose().Coin().Account(0).Change(Bip44Changes.CHAIN_EXT)
+                        .AddressIndex(0).PublicKey().ToAddress(), m))
+        except Exception:
+            pass
+
+        for etiqueta, coin in (("LTC", Bip44Coins.LITECOIN), ("DOGE", Bip44Coins.DOGECOIN),
+                               ("BCH", Bip44Coins.BITCOIN_CASH), ("TRON", Bip44Coins.TRON),
+                               ("SOL", Bip44Coins.SOLANA)):
             try:
-                out.append((cadena, Bip44.FromSeed(seed, coin)
-                            .Purpose().Coin().Account(0).Change(Bip44Changes.CHAIN_EXT)
-                            .AddressIndex(0).PublicKey().ToAddress(), "seed"))
+                out.append((etiqueta, Bip44.FromSeed(seed, coin).Purpose().Coin()
+                            .Account(0).Change(Bip44Changes.CHAIN_EXT).AddressIndex(0)
+                            .PublicKey().ToAddress(), m))
             except Exception:
                 pass
+
         for i in range(3):
             try:
-                a = Bip44.FromSeed(seed, Bip44Coins.ETHEREUM).Purpose().Coin() \
-                    .Account(0).Change(Bip44Changes.CHAIN_EXT).AddressIndex(i).PublicKey().ToAddress()
+                a = (Bip44.FromSeed(seed, Bip44Coins.ETHEREUM).Purpose().Coin().Account(0)
+                     .Change(Bip44Changes.CHAIN_EXT).AddressIndex(i)
+                     .PublicKey().ToAddress())
                 for red in REDES_EVM:
-                    out.append((red, a, "seed"))
+                    out.append((red, a, m))
             except Exception:
                 break
         return out
@@ -174,9 +217,9 @@ def direcciones_de(entrada):
 def llamar(rpc, datos):
     try:
         r = transporte.pedir(rpc, metodo="POST",
-                              json_body={"jsonrpc": "2.0", "id": 1,
-                                         "method": "eth_call",
-                                         "params": [datos, "latest"]}, plazo=15)
+                             json_body={"jsonrpc": "2.0", "id": 1,
+                                        "method": "eth_call",
+                                        "params": [datos, "latest"]}, plazo=15)
         if r.codigo == 200:
             return (r.json() or {}).get("result")
     except Exception:
@@ -188,9 +231,9 @@ def saldo_nativo(red, direccion):
     for rpc in REDES_EVM[red]:
         try:
             r = transporte.pedir(rpc, metodo="POST",
-                                  json_body={"jsonrpc": "2.0", "id": 1,
-                                             "method": "eth_getBalance",
-                                             "params": [direccion, "latest"]}, plazo=15)
+                                 json_body={"jsonrpc": "2.0", "id": 1,
+                                            "method": "eth_getBalance",
+                                            "params": [direccion, "latest"]}, plazo=15)
             if r.codigo == 200:
                 return int((r.json() or {}).get("result", "0x0"), 16) / 1e18
         except Exception:
@@ -202,7 +245,7 @@ def saldo_token(red, direccion, contrato, decimales):
     datos = "0x70a08231" + "0" * 24 + direccion.lower().replace("0x", "")
     for rpc in REDES_EVM[red]:
         res = llamar(rpc, {"to": contrato, "data": datos})
-        if res:
+        if res and res != "0x":
             try:
                 return int(res, 16) / (10 ** decimales)
             except Exception:
@@ -239,18 +282,14 @@ def saldo_tron(direccion):
 def saldo_sol(direccion):
     try:
         r = transporte.pedir("https://api.mainnet-beta.solana.com", metodo="POST",
-                              json_body={"jsonrpc": "2.0", "id": 1,
-                                         "method": "getBalance",
-                                         "params": [direccion]}, plazo=15)
+                             json_body={"jsonrpc": "2.0", "id": 1,
+                                        "method": "getBalance",
+                                        "params": [direccion]}, plazo=15)
         if r.codigo == 200:
             return int((r.json() or {}).get("result", {}).get("value", 0)) / 1e9
     except Exception:
         pass
     return 0.0
-
-
-SIMBOLO = {"ETH": "ETH", "BSC": "BNB", "POLYGON": "POL", "ARBITRUM": "ETH",
-           "BASE": "ETH", "OPTIMISM": "ETH", "TRON": "TRX", "SOL": "SOL"}
 
 
 def revisar(entrada):
@@ -264,10 +303,15 @@ def revisar(entrada):
 
     detalle = []
     total = 0.0
+    vistos = set()
 
     for cadena, direccion, material in lista:
+        if (cadena, direccion) in vistos:
+            continue
+        vistos.add((cadena, direccion))
         valor = 0.0
-        if cadena in ("BTC", "BTC-p2sh"):
+
+        if cadena.startswith("BTC"):
             s = saldo_utxo("https://mempool.space/api/address/", direccion)
             if not s:
                 s = saldo_utxo("https://blockstream.info/api/address/", direccion)
@@ -275,12 +319,14 @@ def revisar(entrada):
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
-        elif cadena == "LTC":
+
+        elif cadena.startswith("LTC"):
             s = saldo_utxo("https://litecoinspace.org/api/address/", direccion)
             valor = s * PRECIOS.get("LTC", 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
+
         elif cadena == "DOGE":
             try:
                 r = transporte.pedir("https://dogechain.info/api/v1/address/balance/" + direccion,
@@ -292,12 +338,14 @@ def revisar(entrada):
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
+
         elif cadena == "BCH":
+            pelada = direccion.split(":")[-1]
             try:
                 r = transporte.pedir("https://api.blockchair.com/bitcoin-cash/dashboards/address/"
-                                     + direccion, plazo=15)
+                                     + pelada, plazo=15)
                 j = r.json() or {}
-                d = (j.get("data") or {}).get(direccion, {})
+                d = (j.get("data") or {}).get(pelada, {})
                 s = (d.get("address") or {}).get("balance", 0) / 1e8
             except Exception:
                 s = 0.0
@@ -305,25 +353,28 @@ def revisar(entrada):
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
+
         elif cadena == "TRON":
             s = saldo_tron(direccion)
             valor = s * PRECIOS.get("TRX", 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 6), "usd": round(valor, 2)})
+
         elif cadena == "SOL":
             s = saldo_sol(direccion)
             valor = s * PRECIOS.get("SOL", 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 6), "usd": round(valor, 2)})
+
         elif cadena in REDES_EVM:
             s = saldo_nativo(cadena, direccion)
             if s:
-                valor += s * PRECIOS.get(SIMBOLO.get(cadena, "ETH"), 0)
+                v = s * PRECIOS.get(SIMBOLO.get(cadena, "ETH"), 0)
+                valor += v
                 detalle.append({"cadena": cadena, "direccion": direccion,
-                                "cantidad": round(s, 8),
-                                "usd": round(s * PRECIOS.get(SIMBOLO.get(cadena, "ETH"), 0), 2)})
+                                "cantidad": round(s, 8), "usd": round(v, 2)})
             for simbolo, contrato, dec in TOKENS.get(cadena, []):
                 st = saldo_token(cadena, direccion, contrato, dec)
                 if st:
@@ -331,6 +382,7 @@ def revisar(entrada):
                     valor += v
                     detalle.append({"cadena": "%s-%s" % (cadena, simbolo), "direccion": direccion,
                                     "cantidad": round(st, 4), "usd": round(v, 2)})
+
         total += valor
 
     mejor = max(detalle, key=lambda x: x["usd"]) if detalle else {}
@@ -339,9 +391,50 @@ def revisar(entrada):
             "detalle": detalle}
 
 
+def probar():
+    fallos = []
+    pk = "0" * 63 + "1"
+
+    def mira(etiqueta, lista, esperado):
+        if esperado in lista:
+            print("OK     " + etiqueta)
+        else:
+            print("FALLO  " + etiqueta + "  esperado " + esperado)
+            fallos.append(etiqueta)
+
+    d = {}
+    for cadena, direccion, material in direcciones_de(pk):
+        d.setdefault(cadena, []).append(direccion)
+    mira("ETH clave privada", d.get("ETH", []),
+         "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf")
+    mira("BTC clave privada", d.get("BTC", []),
+         "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH")
+
+    semilla = " ".join(["abandon"] * 11 + ["about"])
+    e = {}
+    for cadena, direccion, material in direcciones_de(semilla):
+        e.setdefault(cadena, []).append(direccion)
+    mira("ETH semilla", e.get("ETH", []),
+         "0x9858EfFD232B4033E47d90003D41EC34EcaEda94")
+    mira("BTC semilla BIP44", e.get("BTC", []),
+         "1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA")
+    mira("BTC semilla BIP84", e.get("BTC-bech32", []),
+         "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
+
+    print()
+    if fallos:
+        print("RESULTADO: FALLAN -> " + ", ".join(fallos))
+        return 1
+    print("RESULTADO: TODO CORRECTO")
+    return 0
+
+
 def main():
+    if "--probar" in sys.argv:
+        raise SystemExit(probar())
     if len(sys.argv) < 2:
         raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]")
+
     hilos = int(arg("--hilos", "6"))
     umbral = float(arg("--umbral", "0.5"))
 
