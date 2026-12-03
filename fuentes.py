@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Recolecta claves privadas y semillas de fuentes publicas hacia la cola.
-
-Uso: python3 /app/fuentes.py [--paginas 2] [--max 300]
-"""
+"""Recolecta claves de fuentes publicas hacia la cola."""
 import html
 import os
 import re
@@ -19,16 +16,15 @@ HEX64 = re.compile(r"\b(?:0x)?[0-9a-fA-F]{64}\b")
 WIF = re.compile(r"\b[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}\b")
 SEMILLA = re.compile(r"\b[a-z]{3,8}(?: [a-z]{3,8}){11,23}\b")
 
-CONSULTAS = [
-    "privateKey",
-    "PRIVATE_KEY",
-    "secretPhrase",
-    "mnemonic",
-    "abandon abandon abandon abandon",
+CONSULTAS_GH = [
+    "PRIVATE_KEY=0x",
+    '"privateKey": "0x',
+    '"mnemonic": "',
+    '"secretPhrase": "',
+    "filename:.env PRIVATE_KEY",
 ]
 
 BASURA = {"0" * 64, "0" * 63 + "1", " ".join(["abandon"] * 11 + ["about"])}
-CAB = {"Accept": "application/json", "Referer": "https://grep.app/"}
 
 
 def arg(nombre, defecto=None):
@@ -40,8 +36,8 @@ def arg(nombre, defecto=None):
     return defecto
 
 
-def limpiar(fragmento):
-    t = re.sub(r"<[^>]+>", " ", fragmento or "")
+def limpiar(f):
+    t = re.sub(r"<[^>]+>", " ", f or "")
     t = html.unescape(t)
     return t.replace("\\n", " ").replace('\\"', '"').replace("\\/", "/")
 
@@ -57,27 +53,27 @@ def extraer(texto):
     return salida
 
 
-def grepapp(consulta, pagina, reg):
-    url = "https://grep.app/api/search?q=%s&page=%d" % (quote(consulta), pagina)
-    for intento in range(3):
-        try:
-            r = transporte.pedir(url, plazo=20, cabeceras=CAB)
-            if r.codigo == 200:
-                j = r.json() or {}
-                salida = []
-                for h in ((j.get("hits") or {}).get("hits") or []):
-                    salida.extend(extraer((h.get("content") or {}).get("snippet")))
-                reg("grepapp %-22s p%d  estado 200  %d" % (consulta[:22], pagina, len(salida)))
-                return salida
-            reg("grepapp %-22s p%d  estado %d" % (consulta[:22], pagina, r.codigo))
-            if r.codigo in (403, 429):
-                time.sleep(3 + intento * 3)
-                continue
+def github(consulta, token, pagina, reg):
+    url = ("https://api.github.com/search/code?q=%s&per_page=50&page=%d"
+           % (quote(consulta), pagina))
+    try:
+        r = transporte.pedir(url, plazo=25,
+                             cabeceras={"Accept": "application/vnd.github.text-match+json",
+                                        "Authorization": "Bearer " + token,
+                                        "X-GitHub-Api-Version": "2022-11-28"})
+        if r.codigo != 200:
+            reg("github %-26s p%d  estado %d" % (consulta[:26], pagina, r.codigo))
             return []
-        except Exception as e:
-            reg("grepapp %-22s p%d  fallo %s" % (consulta[:22], pagina, str(e)[:60]))
-            time.sleep(2)
-    return []
+        j = r.json() or {}
+        salida = []
+        for it in (j.get("items") or []):
+            for tm in (it.get("text_matches") or []):
+                salida.extend(extraer(tm.get("fragment")))
+        reg("github %-26s p%d  estado 200  %d" % (consulta[:26], pagina, len(salida)))
+        return salida
+    except Exception as e:
+        reg("github %-26s p%d  fallo %s" % (consulta[:26], pagina, str(e)[:50]))
+        return []
 
 
 def gists(pagina, reg):
@@ -91,9 +87,10 @@ def gists(pagina, reg):
         salida = []
         for g in (r.json() or []):
             for nombre, f in (g.get("files") or {}).items():
-                if (f.get("size") or 0) > 80000:
+                if (f.get("size") or 0) > 60000:
                     continue
-                if not re.search(r"\.(txt|json|env|js|ts|py|md|ya?ml)$", nombre, re.I):
+                if not re.search(r"(wallet|key|secret|mnemonic|seed|\.env|\.json|\.txt)$",
+                                 nombre, re.I):
                     continue
                 raw = f.get("raw_url")
                 if not raw:
@@ -104,10 +101,10 @@ def gists(pagina, reg):
                         salida.extend(extraer(rr.texto))
                 except Exception:
                     pass
-        reg("gists  p%d  estado 200  %d" % (pagina, len(salida)))
+        reg("gists p%d  estado 200  %d" % (pagina, len(salida)))
         return salida
     except Exception as e:
-        reg("gists  p%d  fallo %s" % (pagina, str(e)[:60]))
+        reg("gists p%d  fallo %s" % (pagina, str(e)[:50]))
         return []
 
 
@@ -124,9 +121,12 @@ def cargar_vistos():
 
 def recolectar(paginas, tope, reg=print):
     vistos = cargar_vistos()
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
     añadidas = 0
+
     with open(COLA, "a", encoding="utf-8") as cola, \
          open(VISTOS, "a", encoding="utf-8") as marca:
+
         def meter(lista):
             nonlocal añadidas
             for cand in lista:
@@ -141,16 +141,17 @@ def recolectar(paginas, tope, reg=print):
             cola.flush()
             marca.flush()
 
-        for consulta in CONSULTAS:
-            for pagina in range(1, paginas + 1):
-                if añadidas >= tope:
-                    break
-                meter(grepapp(consulta, pagina, reg))
-                time.sleep(1.5)
-
-        if añadidas == 0:
-            reg("grep.app sin resultados, probando gists")
-            for pagina in range(1, 4):
+        if token:
+            reg("fuente: busqueda de codigo de GitHub")
+            for consulta in CONSULTAS_GH:
+                for pagina in range(1, paginas + 1):
+                    if añadidas >= tope:
+                        break
+                    meter(github(consulta, token, pagina, reg))
+                    time.sleep(6.5)
+        else:
+            reg("SIN TOKEN, fuente: gists publicos")
+            for pagina in range(1, min(paginas, 5) + 1):
                 if añadidas >= tope:
                     break
                 meter(gists(pagina, reg))
