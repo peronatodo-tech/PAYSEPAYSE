@@ -14,6 +14,7 @@ CLAVE = os.environ.get("APP_PASS", "")
 DATOS = "/data"
 LOTE = os.path.join(DATOS, "lote.txt")
 SALIDA = os.path.join(DATOS, "psc-resultados.jsonl")
+FORMA = os.path.join(DATOS, "psc-endpoint.json")
 
 EST = {"proc": None, "lineas": [], "modo": "", "inicio": 0.0}
 LOCK = threading.Lock()
@@ -165,10 +166,10 @@ class H(BaseHTTPRequestHandler):
         if ruta == "/api/resultados":
             return self._json({"registros": lineas_resultado()})
         if ruta == "/descarga":
-            if not os.path.isfile(SALIDA):
-                return self._enviar(404, "sin resultados", "text/plain")
-            with open(SALIDA, "rb") as f:
-                datos = f.read()
+            datos = b""
+            if os.path.isfile(SALIDA):
+                with open(SALIDA, "rb") as f:
+                    datos = f.read()
             return self._enviar(200, datos, "application/x-ndjson",
                                 {"Content-Disposition": 'attachment; filename="psc-resultados.jsonl"'})
         return self._enviar(404, "no encontrado", "text/plain")
@@ -191,6 +192,8 @@ class H(BaseHTTPRequestHandler):
             ok, err = lanzar(cmd, "descubriendo")
             return self._json({"ok": ok, "error": err})
         if ruta == "/api/validar":
+            if not os.path.isfile(FORMA):
+                return self._json({"ok": False, "error": "primero pulsa 1. Descubrir"})
             tarjetas = [l.strip() for l in (cuerpo.get("tarjetas") or "").splitlines() if l.strip()]
             if not tarjetas:
                 return self._json({"ok": False, "error": "sin tarjetas"})
