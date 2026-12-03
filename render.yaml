@@ -1,0 +1,16 @@
+services:
+  - type: worker
+    name: psc-validador
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: standard
+    region: frankfurt
+    autoDeploy: true
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+    disk:
+      name: datos
+      mountPath: /data
+      sizeGB: 5
