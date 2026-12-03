@@ -27,7 +27,7 @@ h1{font-size:18px;margin:0 0 10px}
 textarea,input{width:100%;padding:10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb;font-size:15px;margin-bottom:8px}
 textarea{height:110px;font-family:ui-monospace,monospace;font-size:13px}
 button{min-height:44px;padding:10px 14px;border:0;border-radius:8px;background:#238636;color:#fff;font-weight:600;font-size:14px;margin:0 6px 8px 0}
-button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.red{background:#da3633}
+button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.red{background:#da3633}button.gray{background:#30363d}
 pre{background:#161b22;padding:10px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow:auto}
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;border-bottom:1px solid #21262d;text-align:left}
 .ok{color:#3fb950}.no{color:#f85149}.mid{color:#d29922}
@@ -36,6 +36,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;borde
 <input id="pin" placeholder="PIN (solo si la tarjeta lo pide)" value="0000">
 <textarea id="tarjetas" placeholder="una tarjeta por linea"></textarea>
 <button id="b-desc" class="alt">1. Descubrir</button>
+<button id="b-ver" class="gray">Ver captura</button>
 <button id="b-val" class="alt">2. Validar</button>
 <button id="b-parar" class="warn">Parar</button>
 <button id="b-desc2" class="red">Descargar</button>
@@ -49,6 +50,7 @@ $('b-desc').onclick=async()=>{
  const primera=($('tarjetas').value.trim().split('\\n')[0]||'').trim();
  const d=await api('/api/descubrir','POST',{card:primera});
  $('estado').textContent=d.ok?'Descubriendo...':d.error};
+$('b-ver').onclick=()=>window.open('/ver','_blank');
 $('b-val').onclick=async()=>{const t=$('tarjetas').value.trim();if(!t)return;const d=await api('/api/validar','POST',{tarjetas:t,pin:$('pin').value||'0000'});$('estado').textContent=d.ok?'Validando...':d.error};
 $('b-parar').onclick=async()=>{await api('/api/parar','POST',{});$('estado').textContent='Parando...'};
 $('b-desc2').onclick=()=>location.href='/descarga';
@@ -107,7 +109,27 @@ def texto_resultado():
     filas = []
     for x in lineas_resultado(5000):
         filas.append("%s\t%s\t%s" % (x.get("card", ""), x.get("estado", ""), x.get("saldo") or ""))
-    return ("\n".join(filas) + ("\n" if filas else ""))
+    if not filas:
+        return "sin resultados aun\n"
+    return "\n".join(filas) + "\n"
+
+
+def texto_captura():
+    if not os.path.isfile(FORMA):
+        return "sin captura todavia"
+    try:
+        with open(FORMA, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception as e:
+        return "error leyendo: %s" % e
+    trozos = ["captcha: %s" % d.get("captcha")]
+    for c in d.get("capturas", []):
+        trozos.append("---")
+        trozos.append("%s %s" % (c.get("metodo"), c.get("url")))
+        trozos.append("cuerpo: %s" % (c.get("cuerpo") or "")[:600])
+        trozos.append("estado: %s" % c.get("estado"))
+        trozos.append("respuesta: %s" % (c.get("respuesta") or "")[:600])
+    return "\n".join(trozos)
 
 
 class H(BaseHTTPRequestHandler):
@@ -163,6 +185,8 @@ class H(BaseHTTPRequestHandler):
             return
         if ruta == "/":
             return self._enviar(200, PAGINA, "text/html; charset=utf-8")
+        if ruta == "/ver":
+            return self._enviar(200, texto_captura(), "text/plain; charset=utf-8")
         if ruta == "/api/estado":
             with LOCK:
                 p = EST.get("proc")
