@@ -19,11 +19,6 @@ IMPERSONATES = [
     "edge101", "edge99", "safari17_0", "safari15_5",
 ]
 
-ESTADOS = {
-    "ok", "challenge_js", "bloqueo_waf", "denegado_s3",
-    "vhost_defecto", "netlify", "no_existe", "error_red",
-}
-
 PLAZO = 30
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -92,34 +87,6 @@ def _guardar_cookies(host: str, jar: Any) -> None:
         _cookies.setdefault(host, {}).update(nuevas)
 
 
-def _clasificar(r: Any, texto: str) -> str:
-    codigo = r.status_code
-    cab = {k.lower(): v for k, v in r.headers.items()}
-    server = cab.get("server", "").lower()
-    via = cab.get("via", "").lower()
-    cf = cab.get("cf-mitigated", "").lower()
-    retry = cab.get("x-amzn-waf-action", "").lower()
-
-    if codigo == 404:
-        return "no_existe"
-    if codigo == 403 and ("s3" in server or "amazon" in server) and "accessdenied" in texto.lower():
-        return "denegado_s3"
-    if "netlify" in server or "netlify" in via:
-        return "netlify"
-    if codigo in (401, 403) and ("cloudflare" in server or "akamai" in server or cf or retry):
-        if "cf_clearance" in _cookies_host(_host(r.url)) or cf == "challenge":
-            return "bloqueo_waf"
-        return "challenge_js"
-    if codigo == 503 and "cloudflare" in server:
-        return "challenge_js"
-    if codigo in (200, 201, 202, 204, 301, 302, 303, 307, 308, 400, 401, 403,
-                  405, 409, 422, 429, 500, 502, 503):
-        return "ok"
-    if codigo >= 500:
-        return "error_red"
-    return "ok"
-
-
 def pedir(
     url: str,
     metodo: str = "GET",
@@ -131,6 +98,7 @@ def pedir(
     plazo: int = PLAZO,
     impersonate: str | None = None,
     proxy: str | None = None,
+    intentos: int = 2,
 ) -> Respuesta:
     host = _host(url)
     imp = impersonate or _elegir_impersonate(host)
@@ -154,7 +122,9 @@ def pedir(
     t0 = time.time()
     ultimo = ""
 
-    for imp_actual in (imp, None):
+    for n, imp_actual in enumerate((imp, None)):
+        if n >= intentos:
+            break
         try:
             with creq.Session() as s:
                 for k, v in _cookies_host(host).items():
@@ -181,11 +151,14 @@ def pedir(
                     texto = crudo.decode(r.encoding or "utf-8", errors="replace")
                 except Exception:
                     texto = crudo.decode("utf-8", errors="replace")
-                estado = _clasificar(r, texto)
+                codigo = r.status_code
+                estado = "ok" if codigo < 500 else "error_red"
+                if codigo == 404:
+                    estado = "no_existe"
                 ms = int((time.time() - t0) * 1000)
                 with _lock:
                     _contadores[host] = _contadores.get(host, 0) + 1
-                return Respuesta(estado=estado, codigo=r.status_code, url=str(r.url),
+                return Respuesta(estado=estado, codigo=codigo, url=str(r.url),
                                  cabeceras={k: v for k, v in r.headers.items()},
                                  cuerpo=crudo, texto=texto, ms=ms,
                                  impersonate=imp_actual or "")
@@ -202,20 +175,3 @@ def pedir(
 def peticiones_host(host: str) -> int:
     with _lock:
         return _contadores.get(host.lower(), 0)
-
-
-def limpiar_cookies(host: str | None = None) -> None:
-    with _lock:
-        if host:
-            _cookies.pop(host.lower(), None)
-        else:
-            _cookies.clear()
-
-
-def inyectar_cookies(host: str, cookies: dict[str, str]) -> None:
-    with _lock:
-        _cookies.setdefault(host.lower(), {}).update(cookies)
-
-
-def cookies_de(host: str) -> dict[str, str]:
-    return _cookies_host(host.lower())
