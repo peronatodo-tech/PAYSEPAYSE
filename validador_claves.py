@@ -48,6 +48,8 @@ def anotar(r):
 def stripe(clave):
     r = transporte.pedir("https://api.stripe.com/v1/balance",
                           cabeceras={"Authorization": "Bearer " + clave}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 401:
         return "invalida", None
     if r.codigo != 200:
@@ -63,6 +65,8 @@ def stripe(clave):
 def coingate(clave):
     r = transporte.pedir("https://api.coingate.com/v2/auth/test",
                           cabeceras={"Authorization": "Token " + clave}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 200:
         return "valida_sin_dinero", None
     if r.codigo in (401, 403):
@@ -76,6 +80,8 @@ def discord(entrada):
     url = ("https://discord.com/api/v9/entitlements/gift-codes/%s"
            "?with_application=false&with_subscription_plan=true" % codigo)
     r = transporte.pedir(url, cabeceras={"Accept": "application/json"}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 200:
         j = r.json() or {}
         plan = ((j.get("subscription_plan") or {}).get("name")
@@ -93,6 +99,8 @@ def discord(entrada):
 def openai(clave):
     r = transporte.pedir("https://api.openai.com/v1/models",
                           cabeceras={"Authorization": "Bearer " + clave}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 200:
         return "valida_sin_dinero", None
     if r.codigo == 401:
@@ -108,6 +116,8 @@ def binance(par):
     firma = hmac.new(secreto.encode(), q.encode(), hashlib.sha256).hexdigest()
     r = transporte.pedir("https://api.binance.com/api/v3/account?" + q + "&signature=" + firma,
                           cabeceras={"X-MBX-APIKEY": clave}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 200:
         j = r.json() or {}
         saldos = ["%s %s" % (b.get("free"), b.get("asset"))
@@ -129,6 +139,8 @@ def bybit(par):
     r = transporte.pedir("https://api.bybit.com/v5/account/wallet-balance?accountType=UNIFIED",
                           cabeceras={"X-BAPI-API-KEY": clave, "X-BAPI-TIMESTAMP": ts,
                                      "X-BAPI-SIGN": firma, "X-BAPI-RECV-WINDOW": "5000"}, plazo=20)
+    if r.codigo == 0:
+        return "error_red", r.error[:120]
     if r.codigo == 200:
         j = r.json() or {}
         if j.get("retCode") == 0:
@@ -197,4 +209,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--probar":
+        _r = transporte.pedir("https://api.stripe.com/v1/balance",
+                              cabeceras={"Authorization": "Bearer sk_live_x"}, plazo=15)
+        print("codigo", _r.codigo, "estado", _r.estado, "imp", _r.impersonate, "error", _r.error)
+    else:
+        main()
