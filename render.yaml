@@ -15,6 +15,10 @@ services:
         value: admin
       - key: APP_PASS
         sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: AVISO_USD
+        value: "1"
     disk:
       name: datos
       mountPath: /data
