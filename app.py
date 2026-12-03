@@ -274,7 +274,7 @@ class H(BaseHTTPRequestHandler):
                     f.write("\n".join(lineas) + "\n")
                 archivo = ENTRADAS
             ok, err = lanzar(["python", "-u", "/app/validador_crypto.py", archivo,
-                              "--hilos", "4"], "barriendo saldos")
+                              "--hilos", "2"], "barriendo saldos")
             return _json(self, {"ok": ok, "error": err})
 
         if ruta == "/api/probar":
