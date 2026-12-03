@@ -10,7 +10,7 @@ import threading
 import time
 
 RUTA = "/data/cache.db"
-_L = threading.Lock()
+_L = threading.RLock()
 _C = None
 
 
