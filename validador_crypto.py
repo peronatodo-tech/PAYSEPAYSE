@@ -39,14 +39,14 @@ ERRORES = "/data/crypto-errores.txt"
 PROGRESO = "/data/progreso.json"
 PRECIOS_F = "/data/precios.json"
 AVISO = float(os.environ.get("AVISO_USD", "1"))
+CLAVE_BC = os.environ.get("BLOCKCHAIR_KEY", "").strip()
 
 HEX64 = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
 SEMILLA = re.compile(r"^[a-z]+(?: [a-z]+){11,23}$")
 WIF = re.compile(r"^[5KLc][1-9A-HJ-NP-Za-km-z]{50,51}$")
 
 REDES_EVM = {
-    "ETH": ["https://eth.llamarpc.com", "https://ethereum.publicnode.com",
-            "https://cloudflare-eth.com"],
+    "ETH": ["https://eth.llamarpc.com", "https://ethereum.publicnode.com"],
     "BSC": ["https://bsc-dataseed.binance.org", "https://bsc.publicnode.com"],
     "POLYGON": ["https://polygon-rpc.com", "https://polygon-bor.publicnode.com"],
     "ARBITRUM": ["https://arb1.arbitrum.io/rpc"],
@@ -66,13 +66,12 @@ TOKENS = {
     "BASE": [("USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6)],
 }
 
-IDS_PRECIO = {"BTC": "bitcoin", "LTC": "litecoin", "DOGE": "dogecoin",
-              "BCH": "bitcoin-cash", "ETH": "ethereum", "BNB": "binancecoin",
-              "POL": "matic-network", "TRX": "tron", "SOL": "solana",
-              "USDT": "tether", "USDC": "usd-coin", "DAI": "dai", "BUSD": "binance-usd"}
+UTXO = {"BTC": ("bitcoin", 1e8), "BTC-bech32": ("bitcoin", 1e8),
+        "LTC": ("litecoin", 1e8), "LTC-bech32": ("litecoin", 1e8),
+        "DOGE": ("dogecoin", 1e8), "BCH": ("bitcoin-cash", 1e8)}
 
-# Solo entra si el disco esta vacio y CoinGecko y Coinbase fallan a la vez.
-# En cuanto hay una respuesta buena se recalibra sola.
+IDS_PRECIO = ("BTC", "LTC", "DOGE", "BCH", "ETH", "SOL")
+
 RESERVA = {"BTC": 90000.0, "ETH": 3000.0, "LTC": 100.0, "DOGE": 0.15,
            "BCH": 450.0, "SOL": 150.0, "BNB": 600.0, "POL": 0.35, "TRX": 0.25}
 
@@ -122,8 +121,8 @@ def _cargar_precios():
 
 
 def precios():
-    """Disco primero, red solo para lo que falte, reserva al final.
-    Nunca devuelve todo a cero y siempre fija _t, asi que no se repite."""
+    """Disco primero, Coinbase solo para lo que falte, reserva al final.
+    Nunca deja todo a cero y siempre fija _t, asi que no se repite."""
     global PRECIOS
     with _PL:
         if PRECIOS and time.time() - PRECIOS.get("_t", 0) < 300:
@@ -141,26 +140,10 @@ def precios():
         except Exception:
             pass
 
-    faltan = [s for s in IDS_PRECIO if s not in p]
-    if faltan:
-        try:
-            r = transporte.pedir("https://api.coingecko.com/api/v3/simple/price?ids=%s"
-                                 "&vs_currencies=usd"
-                                 % ",".join(IDS_PRECIO[s] for s in faltan), plazo=6)
-            if r.codigo == 200:
-                j = r.json() or {}
-                for sim in faltan:
-                    v = (j.get(IDS_PRECIO[sim]) or {}).get("usd")
-                    if v and float(v) > 0:
-                        p[sim] = float(v)
-        except Exception:
-            pass
-
-    faltan = [s for s in ("BTC", "ETH", "LTC", "DOGE", "BCH", "SOL") if s not in p]
-    for sim in faltan:
+    for sim in [s for s in IDS_PRECIO if s not in p]:
         try:
             r = transporte.pedir("https://api.coinbase.com/v2/prices/%s-USD/spot" % sim,
-                                 plazo=6)
+                                 plazo=6, intentos=1)
             if r.codigo == 200:
                 v = ((r.json() or {}).get("data") or {}).get("amount")
                 if v and float(v) > 0:
@@ -170,7 +153,6 @@ def precios():
 
     for sim, v in RESERVA.items():
         p.setdefault(sim, v)
-
     for fija in ("USDT", "USDC", "DAI", "BUSD"):
         p.setdefault(fija, 1.0)
 
@@ -357,10 +339,10 @@ def direcciones_de(entrada):
 
 def llamar(rpc, datos):
     try:
-        r = transporte.pedir(rpc, metodo="POST",
+        r = transporte.pedir(rpc, metodo="POST", plazo=8, intentos=1,
                              json_body={"jsonrpc": "2.0", "id": 1,
                                         "method": "eth_call",
-                                        "params": [datos, "latest"]}, plazo=8)
+                                        "params": [datos, "latest"]})
         if r.codigo == 200:
             return (r.json() or {}).get("result")
     except Exception:
@@ -371,10 +353,10 @@ def llamar(rpc, datos):
 def saldo_nativo(red, direccion):
     for rpc in REDES_EVM[red]:
         try:
-            r = transporte.pedir(rpc, metodo="POST",
+            r = transporte.pedir(rpc, metodo="POST", plazo=8, intentos=1,
                                  json_body={"jsonrpc": "2.0", "id": 1,
                                             "method": "eth_getBalance",
-                                            "params": [direccion, "latest"]}, plazo=8)
+                                            "params": [direccion, "latest"]})
             if r.codigo == 200:
                 res = (r.json() or {}).get("result")
                 if res:
@@ -396,30 +378,30 @@ def saldo_token(red, direccion, contrato, decimales):
     return None
 
 
-def saldo_utxo(url, direccion, escala=1e8):
-    """Devuelve (saldo, recibidos). saldo None si no hubo respuesta."""
+def saldo_utxo(red, direccion, escala=1e8):
+    """Blockchair. Devuelve (saldo, recibidos). saldo None si no hubo respuesta."""
+    url = "https://api.blockchair.com/%s/dashboards/address/%s" % (
+        red, direccion.split(":")[-1])
+    if CLAVE_BC:
+        url += "?key=" + CLAVE_BC
     try:
-        r = transporte.pedir(url + direccion, plazo=8)
-        if r.codigo == 200:
-            j = r.json() or {}
-            c = j.get("chain_stats")
-            m = j.get("mempool_stats")
-            if c is None and m is None:
-                return None, 0
-            c = c or {}
-            m = m or {}
-            total = (c.get("funded_txo_sum", 0) - c.get("spent_txo_sum", 0)
-                     + m.get("funded_txo_sum", 0) - m.get("spent_txo_sum", 0))
-            recibidos = c.get("funded_txo_count", 0) + m.get("funded_txo_count", 0)
-            return total / escala, recibidos
+        r = transporte.pedir(url, plazo=8, intentos=1)
+        if r.codigo != 200:
+            return None, 0
+        j = r.json() or {}
+        d = (j.get("data") or {}).get(direccion.split(":")[-1]) or {}
+        a = d.get("address") or {}
+        if not a:
+            return None, 0
+        return a.get("balance", 0) / escala, a.get("transaction_count", 0)
     except Exception:
-        pass
-    return None, 0
+        return None, 0
 
 
 def saldo_tron(direccion):
     try:
-        r = transporte.pedir("https://api.trongrid.io/v1/accounts/" + direccion, plazo=8)
+        r = transporte.pedir("https://api.trongrid.io/v1/accounts/" + direccion,
+                             plazo=8, intentos=1)
         if r.codigo == 200:
             d = ((r.json() or {}).get("data") or [{}])[0]
             return int(d.get("balance", 0)) / 1e6
@@ -431,9 +413,10 @@ def saldo_tron(direccion):
 def saldo_sol(direccion):
     try:
         r = transporte.pedir("https://api.mainnet-beta.solana.com", metodo="POST",
+                             plazo=8, intentos=1,
                              json_body={"jsonrpc": "2.0", "id": 1,
                                         "method": "getBalance",
-                                        "params": [direccion]}, plazo=8)
+                                        "params": [direccion]})
         if r.codigo == 200:
             v = ((r.json() or {}).get("result") or {}).get("value")
             if v is not None:
@@ -474,62 +457,13 @@ def revisar(entrada):
         recibidos = 0
         fallo_aqui = False
 
-        if cadena.startswith("BTC"):
-            s, recibidos = saldo_utxo("https://mempool.space/api/address/", direccion)
-            if s is None:
-                s, r2 = saldo_utxo("https://blockstream.info/api/address/", direccion)
-                recibidos = max(recibidos, r2)
+        if cadena in UTXO:
+            red_bc, escala = UTXO[cadena]
+            s, recibidos = saldo_utxo(red_bc, direccion, escala)
             if s is None:
                 fallo_aqui = True
                 s = 0.0
-            valor = s * PRECIOS.get("BTC", 0)
-            if s:
-                detalle.append({"cadena": cadena, "direccion": direccion,
-                                "cantidad": round(s, 8), "usd": round(valor, 2)})
-
-        elif cadena.startswith("LTC"):
-            s, recibidos = saldo_utxo("https://litecoinspace.org/api/address/", direccion)
-            if s is None:
-                fallo_aqui = True
-                s = 0.0
-            valor = s * PRECIOS.get("LTC", 0)
-            if s:
-                detalle.append({"cadena": cadena, "direccion": direccion,
-                                "cantidad": round(s, 8), "usd": round(valor, 2)})
-
-        elif cadena == "DOGE":
-            try:
-                r = transporte.pedir("https://dogechain.info/api/v1/address/balance/"
-                                     + direccion, plazo=8)
-                s = float((r.json() or {}).get("balance", 0)) if r.codigo == 200 else None
-            except Exception:
-                s = None
-            if s is None:
-                fallo_aqui = True
-                s = 0.0
-            valor = s * PRECIOS.get("DOGE", 0)
-            if s:
-                detalle.append({"cadena": cadena, "direccion": direccion,
-                                "cantidad": round(s, 8), "usd": round(valor, 2)})
-
-        elif cadena == "BCH":
-            pelada = direccion.split(":")[-1]
-            try:
-                r = transporte.pedir("https://api.blockchair.com/bitcoin-cash/dashboards"
-                                     "/address/" + pelada, plazo=8)
-                j = r.json() or {}
-                d = (j.get("data") or {}).get(pelada, {})
-                if r.codigo == 200 and d:
-                    s = (d.get("address") or {}).get("balance", 0) / 1e8
-                    recibidos = (d.get("address") or {}).get("transaction_count", 0)
-                else:
-                    s = None
-            except Exception:
-                s = None
-            if s is None:
-                fallo_aqui = True
-                s = 0.0
-            valor = s * PRECIOS.get("BCH", 0)
+            valor = s * PRECIOS.get(cadena.split("-")[0], 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
@@ -676,7 +610,7 @@ def main():
     if not archivo:
         raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]")
 
-    hilos = int(arg("--hilos", "6"))
+    hilos = int(arg("--hilos", "3"))
     umbral = float(arg("--umbral", "0.5"))
     REUSAR = 0 if "--sin-cache" in sys.argv else int(arg("--reusar", "30"))
 
