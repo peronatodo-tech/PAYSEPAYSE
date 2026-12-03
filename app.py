@@ -44,7 +44,10 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;borde
 <script>
 const $=i=>document.getElementById(i);
 const api=(u,m,c)=>fetch(u,{method:m||'GET',headers:{'Content-Type':'application/json'},body:c?JSON.stringify(c):null}).then(r=>r.json());
-$('b-desc').onclick=async()=>{const d=await api('/api/descubrir','POST',{pin:$('pin').value||'0000'});$('estado').textContent=d.ok?'Descubriendo...':d.error};
+$('b-desc').onclick=async()=>{
+ const primera=($('tarjetas').value.trim().split('\\n')[0]||'').trim();
+ const d=await api('/api/descubrir','POST',{pin:$('pin').value||'0000',card:primera});
+ $('estado').textContent=d.ok?'Descubriendo...':d.error};
 $('b-val').onclick=async()=>{const t=$('tarjetas').value.trim();if(!t)return;const d=await api('/api/validar','POST',{tarjetas:t,pin:$('pin').value||'0000'});$('estado').textContent=d.ok?'Validando...':d.error};
 $('b-parar').onclick=async()=>{await api('/api/parar','POST',{});$('estado').textContent='Parando...'};
 $('b-desc2').onclick=()=>location.href='/descarga';
