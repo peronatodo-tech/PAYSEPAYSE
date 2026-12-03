@@ -18,10 +18,13 @@ SEMILLA = re.compile(r"\b[a-z]{3,8}(?: [a-z]{3,8}){11,23}\b")
 
 CONSULTAS_GH = [
     "PRIVATE_KEY=0x",
-    '"privateKey": "0x',
-    '"mnemonic": "',
-    '"secretPhrase": "',
     "filename:.env PRIVATE_KEY",
+    "privateKey language:JSON",
+    "mnemonic language:JSON",
+    "secretPhrase",
+    "filename:wallet.json",
+    "filename:.env",
+    "xprv",
 ]
 
 BASURA = {"0" * 64, "0" * 63 + "1", " ".join(["abandon"] * 11 + ["about"])}
