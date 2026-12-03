@@ -1,7 +1,8 @@
 curl_cffi==0.7.4
-playwright==1.47.0
-urllib3
-eth-account
-bip-utils
-base58
-bech32
+urllib3==2.2.3
+eth-account==0.11.3
+eth-keys==0.5.1
+eth-utils==4.1.1
+bip-utils==2.9.3
+base58==2.1.1
+bech32==1.2.0
