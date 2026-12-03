@@ -39,6 +39,28 @@ def cuerpo_de(req):
     return ""
 
 
+def quitar_cookies(pg):
+    for sel in ("#onetrust-accept-btn-handler", "#onetrust-reject-all-handler"):
+        try:
+            b = pg.query_selector(sel)
+            if b and b.is_visible():
+                b.click(force=True, timeout=3000)
+                pg.wait_for_timeout(800)
+        except Exception:
+            pass
+    try:
+        pg.evaluate("""() => {
+            for (const id of ['onetrust-consent-sdk', 'onetrust-banner-sdk']) {
+                const e = document.getElementById(id);
+                if (e) e.remove();
+            }
+            document.querySelectorAll('.onetrust-pc-dark-filter').forEach(e => e.remove());
+            document.body.style.overflow = 'auto';
+        }""")
+    except Exception:
+        pass
+
+
 def main():
     card = arg("--card", "0000000000000000")
 
@@ -83,6 +105,7 @@ def main():
 
         pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
         pg.wait_for_timeout(4000)
+        quitar_cookies(pg)
 
         campos = pg.eval_on_selector_all(
             "input", "els => els.map(e => ({name: e.name, id: e.id, type: e.type, ph: e.placeholder}))")
@@ -92,30 +115,45 @@ def main():
                  or pg.query_selector("input[type=tel]")
                  or pg.query_selector("input[type=text]"))
         if campo:
-            campo.click()
-            campo.fill(card)
+            try:
+                campo.click(force=True, timeout=5000)
+            except Exception:
+                pass
+            campo.fill(card, force=True, timeout=5000)
             print("CAMPO RELLENO:", card)
         else:
             print("SIN CAMPO DE TARJETA")
 
-        pg.wait_for_timeout(600)
+        pg.wait_for_timeout(800)
+        quitar_cookies(pg)
 
         pulsado = False
         for sel in ("form button[type=submit]", "button[type=submit]",
                     "#balance-checker-submit", "input[type=submit]"):
             for b in pg.query_selector_all(sel):
-                if b.is_visible():
-                    b.click()
-                    pulsado = True
-                    break
+                try:
+                    if b.is_visible():
+                        b.click(force=True, timeout=4000)
+                        pulsado = True
+                        break
+                except Exception:
+                    pass
             if pulsado:
                 break
-        if not pulsado and campo:
-            campo.press("Enter")
-            pulsado = True
-        print("ENVIADO:", pulsado)
 
-        pg.wait_for_timeout(8000)
+        if not pulsado:
+            try:
+                pg.evaluate("""() => {
+                    const f = document.querySelector('form');
+                    if (f && f.requestSubmit) f.requestSubmit();
+                    else if (f) f.submit();
+                }""")
+                pulsado = True
+                print("ENVIADO por requestSubmit")
+            except Exception as e:
+                print("SIN ENVIAR:", e)
+
+        pg.wait_for_timeout(9000)
 
         resultado = {
             "url": URL,
