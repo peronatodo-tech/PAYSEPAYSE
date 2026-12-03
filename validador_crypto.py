@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deriva direcciones de claves privadas y semillas, y busca saldo real en USD.
 
-Uso: python3 /app/validador_crypto.py claves.txt [--hilos 3] [--umbral 0.5]
+Uso: python3 /app/validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]
      python3 /app/validador_crypto.py --probar
      python3 /app/validador_crypto.py --sacar [--paginas 2] [--max 300]
 """
@@ -40,17 +40,13 @@ HEX64 = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
 SEMILLA = re.compile(r"^[a-z]+(?: [a-z]+){11,23}$")
 WIF = re.compile(r"^[5KLc][1-9A-HJ-NP-Za-km-z]{50,51}$")
 
-UTXO_BC = {"BTC": "btc", "BTC-bech32": "btc", "LTC": "ltc", "LTC-bech32": "ltc",
-           "DOGE": "doge"}
 UTXO_SC = {"BTC": "BTC", "BTC-bech32": "BTC", "LTC": "LTC", "LTC-bech32": "LTC",
            "DOGE": "DOGE"}
+UTXO_BC = {"BTC": "btc", "BTC-bech32": "btc", "LTC": "ltc", "LTC-bech32": "ltc",
+           "DOGE": "doge"}
 
 RPC = {"ETH": "https://ethereum-rpc.publicnode.com",
        "BSC": "https://bsc-rpc.publicnode.com",
-       "POLYGON": "https://polygon-bor-rpc.publicnode.com",
-       "ARBITRUM": "https://arbitrum-one-rpc.publicnode.com",
-       "BASE": "https://base-rpc.publicnode.com",
-       "OPTIMISM": "https://optimism-rpc.publicnode.com",
        "SOL": "https://solana-rpc.publicnode.com"}
 
 TOKENS = {
@@ -59,18 +55,13 @@ TOKENS = {
             ("DAI", "0x6B175474E89094C44Da98b954EedeAC495271d0F", 18)],
     "BSC": [("USDT", "0x55d398326f99059fF775485246999027B3197955", 18),
             ("BUSD", "0xe9e7CEA3DedcA5984780Bafc599bD69ADd087D56", 18)],
-    "POLYGON": [("USDT", "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", 6),
-                ("USDC", "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174", 6)],
-    "ARBITRUM": [("USDC", "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6)],
-    "BASE": [("USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6)],
 }
 
 RESERVA = {"BTC": 90000.0, "ETH": 3000.0, "LTC": 100.0, "DOGE": 0.15,
-           "BCH": 450.0, "SOL": 150.0, "BNB": 600.0, "POL": 0.35, "TRX": 0.25}
+           "BCH": 450.0, "SOL": 150.0, "BNB": 600.0}
 IDS_PRECIO = ("BTC", "LTC", "DOGE", "BCH", "ETH", "SOL")
 
-SIMBOLO = {"ETH": "ETH", "BSC": "BNB", "POLYGON": "POL", "ARBITRUM": "ETH",
-           "BASE": "ETH", "OPTIMISM": "ETH", "TRON": "TRX", "SOL": "SOL"}
+SIMBOLO = {"ETH": "ETH", "BSC": "BNB", "SOL": "SOL"}
 
 PRECIOS = {}
 _PL = threading.Lock()
@@ -81,7 +72,7 @@ _CL = threading.Lock()
 
 _MUERTOS = {}
 _ML = threading.Lock()
-TOPE_FALLOS = 3
+TOPE_FALLOS = 6
 
 _AVISADOS = set()
 _AL = threading.Lock()
@@ -359,12 +350,6 @@ def direcciones_de(entrada):
 
 
 def saldo_utxo(cadena, direccion):
-    r = pedir_cadena("https://api.blockcypher.com/v1/%s/main/addrs/%s/balance"
-                     % (UTXO_BC[cadena], direccion), "api.blockcypher.com")
-    if r is not None:
-        j = r.json() or {}
-        if j.get("final_balance") is not None:
-            return int(j["final_balance"]) / 1e8, int(j.get("final_n_tx") or 0)
     r = pedir_cadena("https://sochain.com/api/v3/balance/%s/%s"
                      % (UTXO_SC[cadena], direccion), "sochain.com")
     if r is not None:
@@ -375,6 +360,12 @@ def saldo_utxo(cadena, direccion):
                 return (float(d.get("confirmed", 0)) + float(d.get("unconfirmed", 0)), 0)
             except Exception:
                 pass
+    r = pedir_cadena("https://api.blockcypher.com/v1/%s/main/addrs/%s/balance"
+                     % (UTXO_BC[cadena], direccion), "api.blockcypher.com")
+    if r is not None:
+        j = r.json() or {}
+        if j.get("final_balance") is not None:
+            return int(j["final_balance"]) / 1e8, int(j.get("final_n_tx") or 0)
     return None, 0
 
 
@@ -405,6 +396,12 @@ def rpc(red, metodo, params):
 
 
 def saldo_nativo(red, direccion):
+    j = rpc(red, "eth_getBalance", [direccion, "latest"])
+    if j and j.get("result"):
+        try:
+            return int(j["result"], 16) / 1e18
+        except Exception:
+            pass
     if red == "ETH":
         r = pedir_cadena("https://api.blockcypher.com/v1/eth/main/addrs/%s/balance"
                          % direccion, "api.blockcypher.com")
@@ -412,12 +409,6 @@ def saldo_nativo(red, direccion):
             j = r.json() or {}
             if j.get("final_balance") is not None:
                 return int(j["final_balance"]) / 1e18
-    j = rpc(red, "eth_getBalance", [direccion, "latest"])
-    if j and j.get("result"):
-        try:
-            return int(j["result"], 16) / 1e18
-        except Exception:
-            pass
     return None
 
 
@@ -487,24 +478,47 @@ def revisar(entrada):
         fallo_aqui = False
         s = None
 
-        if cadena in UTXO_BC:
+        if cadena in UTXO_SC:
             s, recibidos = saldo_utxo(cadena, direccion)
+            if s is None:
+                fallo_aqui = True
+                s = 0.0
+            if s:
+                precio = PRECIOS.get("BTC" if cadena.startswith("BTC") else
+                                     "LTC" if cadena.startswith("LTC") else "DOGE", 0)
+                valor = s * precio
+                detalle.append({"cadena": cadena, "direccion": direccion,
+                                "cantidad": round(s, 8), "usd": round(valor, 2)})
+
         elif cadena == "BCH":
             s, recibidos = saldo_bch(direccion)
+            if s is None:
+                fallo_aqui = True
+                s = 0.0
+            if s:
+                valor = s * PRECIOS.get("BCH", 0)
+                detalle.append({"cadena": cadena, "direccion": direccion,
+                                "cantidad": round(s, 8), "usd": round(valor, 2)})
+
         elif cadena == "TRON":
             s = saldo_tron(direccion)
+            if s is None:
+                fallo_aqui = True
+                s = 0.0
+            if s:
+                valor = s * PRECIOS.get("TRX", 0)
+                detalle.append({"cadena": cadena, "direccion": direccion,
+                                "cantidad": round(s, 6), "usd": round(valor, 2)})
+
         elif cadena == "SOL":
             s = saldo_sol(direccion)
-
-        if s is None and cadena not in RPC:
-            fallo_aqui = True
-            s = 0.0
-        elif s:
-            precio = PRECIOS.get("BTC" if cadena.startswith("BTC") else
-                                 "LTC" if cadena.startswith("LTC") else cadena, 0)
-            valor = s * precio
-            detalle.append({"cadena": cadena, "direccion": direccion,
-                            "cantidad": round(s, 8), "usd": round(valor, 2)})
+            if s is None:
+                fallo_aqui = True
+                s = 0.0
+            if s:
+                valor = s * PRECIOS.get("SOL", 0)
+                detalle.append({"cadena": cadena, "direccion": direccion,
+                                "cantidad": round(s, 6), "usd": round(valor, 2)})
 
         if cadena in RPC:
             s = saldo_nativo(cadena, direccion)
@@ -626,9 +640,9 @@ def main():
             archivo = a
             break
     if not archivo:
-        raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 3]")
+        raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 6]")
 
-    hilos = int(arg("--hilos", "3"))
+    hilos = int(arg("--hilos", "6"))
     umbral = float(arg("--umbral", "0.5"))
     REUSAR = 0 if "--sin-cache" in sys.argv else int(arg("--reusar", "30"))
 
