@@ -133,6 +133,7 @@ def lanzar(cmd, modo):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    PUBLICAS = ("/salud",)
 
     def log_message(self, *a):
         pass
@@ -157,7 +158,8 @@ class H(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
-        if not self._auth():
+        ruta = self.path.split("?")[0]
+        if ruta not in self.PUBLICAS and not self._auth():
             b = b"clave"
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="validador"')
@@ -165,7 +167,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return
-        ruta = self.path.split("?")[0]
+        if ruta == "/salud":
+            return _texto(self, "ok")
         if ruta == "/":
             return _texto(self, PAGINA, "text/html; charset=utf-8")
         if ruta == "/api/estado":
@@ -210,7 +213,8 @@ class H(BaseHTTPRequestHandler):
             if d.get("cola"):
                 archivo = COLA
                 if not os.path.isfile(archivo):
-                    return _json(self, {"ok": False, "error": "la cola esta vacia, recoge primero"})
+                    return _json(self, {"ok": False,
+                                        "error": "la cola esta vacia, recoge primero"})
             else:
                 lineas = [l.strip() for l in (d.get("entradas") or "").splitlines() if l.strip()]
                 if not lineas:
