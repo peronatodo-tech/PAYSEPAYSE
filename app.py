@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Panel del validador. Lanza descubrir.py y validador.py y muestra el progreso."""
+"""Panel del validador: tarjetas paysafecard y claves de API."""
 import base64
 import hmac
 import json
@@ -15,34 +15,51 @@ DATOS = "/data"
 LOTE = os.path.join(DATOS, "lote.txt")
 SALIDA = os.path.join(DATOS, "psc-resultados.jsonl")
 FORMA = os.path.join(DATOS, "psc-endpoint.json")
+ENTRADAS = os.path.join(DATOS, "claves.txt")
+SALIDA_CLAVES = os.path.join(DATOS, "claves-resultados.jsonl")
 
 EST = {"proc": None, "lineas": [], "modo": "", "inicio": 0.0}
 LOCK = threading.Lock()
 
 PAGINA = """<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Validador psc</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Validador</title>
 <style>
 *{box-sizing:border-box}body{margin:0;padding:12px;background:#0b0f14;color:#e5e7eb;font:14px/1.5 system-ui}
-h1{font-size:18px;margin:0 0 10px}
-textarea,input{width:100%;padding:10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb;font-size:15px;margin-bottom:8px}
-textarea{height:110px;font-family:ui-monospace,monospace;font-size:13px}
+h1{font-size:18px;margin:0 0 10px}h2{font-size:14px;color:#58a6ff;margin:16px 0 8px;text-transform:uppercase}
+textarea,input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb;font-size:15px;margin-bottom:8px}
+textarea{height:100px;font-family:ui-monospace,monospace;font-size:13px}
 button{min-height:44px;padding:10px 14px;border:0;border-radius:8px;background:#238636;color:#fff;font-weight:600;font-size:14px;margin:0 6px 8px 0}
 button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.red{background:#da3633}button.gray{background:#30363d}
-pre{background:#161b22;padding:10px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow:auto}
+pre{background:#161b22;padding:10px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto}
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;border-bottom:1px solid #21262d;text-align:left}
 .ok{color:#3fb950}.no{color:#f85149}.mid{color:#d29922}
 </style></head><body>
-<h1>Validador paysafecard</h1>
+<h1>Validador</h1>
+<div id="estado">Listo.</div>
+<pre id="log"></pre>
+
+<h2>Tarjetas paysafecard</h2>
 <input id="pin" placeholder="PIN (solo si la tarjeta lo pide)" value="0000">
 <textarea id="tarjetas" placeholder="una tarjeta por linea"></textarea>
 <button id="b-desc" class="alt">1. Descubrir</button>
 <button id="b-ver" class="gray">Ver captura</button>
 <button id="b-val" class="alt">2. Validar</button>
-<button id="b-parar" class="warn">Parar</button>
-<button id="b-desc2" class="red">Descargar</button>
-<div id="estado">Listo.</div>
-<pre id="log"></pre>
+<button id="b-tar" class="red">Descargar tarjetas</button>
 <table><thead><tr><th>Tarjeta</th><th>Estado</th><th>Saldo</th></tr></thead><tbody id="filas"></tbody></table>
+
+<h2>Claves y codigos</h2>
+<select id="tipo">
+<option value="auto">auto</option><option value="stripe">stripe</option>
+<option value="discord">discord</option><option value="coingate">coingate</option>
+<option value="openai">openai</option><option value="binance">binance</option>
+<option value="bybit">bybit</option>
+</select>
+<textarea id="claves" placeholder="una por linea. exchange: clave:secreto"></textarea>
+<button id="b-claves" class="alt">Validar claves</button>
+<button id="b-parar" class="warn">Parar</button>
+<button id="b-cla" class="red">Descargar claves</button>
+<table><thead><tr><th>Entrada</th><th>Tipo</th><th>Estado</th><th>Detalle</th></tr></thead><tbody id="filas2"></tbody></table>
+
 <script>
 const $=i=>document.getElementById(i);
 const api=(u,m,c)=>fetch(u,{method:m||'GET',headers:{'Content-Type':'application/json'},body:c?JSON.stringify(c):null}).then(r=>r.json());
@@ -52,8 +69,10 @@ $('b-desc').onclick=async()=>{
  $('estado').textContent=d.ok?'Descubriendo...':d.error};
 $('b-ver').onclick=()=>window.open('/ver','_blank');
 $('b-val').onclick=async()=>{const t=$('tarjetas').value.trim();if(!t)return;const d=await api('/api/validar','POST',{tarjetas:t,pin:$('pin').value||'0000'});$('estado').textContent=d.ok?'Validando...':d.error};
+$('b-claves').onclick=async()=>{const t=$('claves').value.trim();if(!t)return;const d=await api('/api/claves','POST',{entradas:t,tipo:$('tipo').value});$('estado').textContent=d.ok?'Validando claves...':d.error};
 $('b-parar').onclick=async()=>{await api('/api/parar','POST',{});$('estado').textContent='Parando...'};
-$('b-desc2').onclick=()=>location.href='/descarga';
+$('b-tar').onclick=()=>location.href='/descarga';
+$('b-cla').onclick=()=>location.href='/claves.txt';
 const ciclo=async()=>{
  const e=await api('/api/estado');
  $('log').textContent=(e.lineas||[]).join('\\n');
@@ -65,8 +84,15 @@ const ciclo=async()=>{
   const cls=x.estado==='con_saldo'?'ok':(x.estado==='no_existe'?'no':'mid');
   tr.innerHTML='<td>'+x.card+'</td><td class="'+cls+'">'+x.estado+'</td><td>'+(x.saldo||'')+'</td>';
   tb.appendChild(tr)});
+ const r2=await api('/api/claves-resultados');
+ const tb2=$('filas2');tb2.innerHTML='';
+ (r2.registros||[]).slice().reverse().forEach(x=>{
+  const tr=document.createElement('tr');
+  const cls=x.estado==='con_dinero'?'ok':(x.estado==='invalida'?'no':'mid');
+  tr.innerHTML='<td>'+String(x.entrada).slice(0,26)+'</td><td>'+(x.tipo||'')+'</td><td class="'+cls+'">'+x.estado+'</td><td>'+(x.detalle||'')+'</td>';
+  tb2.appendChild(tr)});
 };
-setInterval(ciclo,2000);ciclo();
+setInterval(ciclo,2500);ciclo();
 </script></body></html>"""
 
 
@@ -93,10 +119,10 @@ def lanzar(cmd, modo):
     return True, ""
 
 
-def lineas_resultado(limite=400):
+def leer_jsonl(ruta, limite=400):
     regs = []
-    if os.path.isfile(SALIDA):
-        with open(SALIDA, encoding="utf-8") as f:
+    if os.path.isfile(ruta):
+        with open(ruta, encoding="utf-8") as f:
             for linea in f:
                 try:
                     regs.append(json.loads(linea))
@@ -107,11 +133,17 @@ def lineas_resultado(limite=400):
 
 def texto_resultado():
     filas = []
-    for x in lineas_resultado(5000):
+    for x in leer_jsonl(SALIDA, 5000):
         filas.append("%s\t%s\t%s" % (x.get("card", ""), x.get("estado", ""), x.get("saldo") or ""))
-    if not filas:
-        return "sin resultados aun\n"
-    return "\n".join(filas) + "\n"
+    return "\n".join(filas) + "\n" if filas else "sin resultados aun\n"
+
+
+def texto_claves():
+    filas = []
+    for x in leer_jsonl(SALIDA_CLAVES, 5000):
+        filas.append("%s\t%s\t%s\t%s" % (x.get("entrada", ""), x.get("tipo", ""),
+                                         x.get("estado", ""), x.get("detalle") or ""))
+    return "\n".join(filas) + "\n" if filas else "sin resultados aun\n"
 
 
 def texto_captura():
@@ -122,7 +154,7 @@ def texto_captura():
             d = json.load(f)
     except Exception as e:
         return "error leyendo: %s" % e
-    trozos = ["captcha: %s" % d.get("captcha")]
+    trozos = ["captcha: %s" % d.get("captcha"), "sitekey: %s" % d.get("sitekey")]
     for c in d.get("capturas", []):
         trozos.append("---")
         trozos.append("%s %s" % (c.get("metodo"), c.get("url")))
@@ -195,11 +227,15 @@ class H(BaseHTTPRequestHandler):
                                    "segundos": int(time.time() - EST["inicio"]) if EST["inicio"] else 0,
                                    "lineas": EST["lineas"][-300:]})
         if ruta == "/api/resultados":
-            return self._json({"registros": lineas_resultado()})
+            return self._json({"registros": leer_jsonl(SALIDA)})
+        if ruta == "/api/claves-resultados":
+            return self._json({"registros": leer_jsonl(SALIDA_CLAVES)})
         if ruta == "/descarga":
-            datos = texto_resultado().encode("utf-8")
-            return self._enviar(200, datos, "text/plain; charset=utf-8",
+            return self._enviar(200, texto_resultado().encode(), "text/plain; charset=utf-8",
                                 {"Content-Disposition": 'attachment; filename="psc-resultados.txt"'})
+        if ruta == "/claves.txt":
+            return self._enviar(200, texto_claves().encode(), "text/plain; charset=utf-8",
+                                {"Content-Disposition": 'attachment; filename="claves-resultados.txt"'})
         return self._enviar(404, "no encontrado", "text/plain")
 
     def do_POST(self):
@@ -228,8 +264,18 @@ class H(BaseHTTPRequestHandler):
                 f.write("\n".join(tarjetas) + "\n")
             cmd = ["python", "-u", "/app/validador.py", LOTE, "--pin",
                    (cuerpo.get("pin") or "0000").strip()]
-            ok, err = lanzar(cmd, "validando")
+            ok, err = lanzar(cmd, "validando tarjetas")
             return self._json({"ok": ok, "error": err, "total": len(tarjetas)})
+        if ruta == "/api/claves":
+            entradas = [l.strip() for l in (cuerpo.get("entradas") or "").splitlines() if l.strip()]
+            if not entradas:
+                return self._json({"ok": False, "error": "sin entradas"})
+            with open(ENTRADAS, "w", encoding="utf-8") as f:
+                f.write("\n".join(entradas) + "\n")
+            cmd = ["python", "-u", "/app/validador_claves.py", ENTRADAS,
+                   "--tipo", (cuerpo.get("tipo") or "auto").strip()]
+            ok, err = lanzar(cmd, "validando claves")
+            return self._json({"ok": ok, "error": err, "total": len(entradas)})
         if ruta == "/api/parar":
             with LOCK:
                 p = EST.get("proc")
