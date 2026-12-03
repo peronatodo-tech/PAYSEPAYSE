@@ -156,22 +156,23 @@ def pedir(
 
     for imp_actual in (imp, None):
         try:
-            opciones: dict[str, Any] = {"timeout": plazo, "verify": False}
-            if imp_actual:
-                opciones["impersonate"] = imp_actual
-            with creq.Session(**opciones) as s:
+            with creq.Session() as s:
                 for k, v in _cookies_host(host).items():
                     s.cookies.set(k, v, domain=host)
-                r = s.request(
-                    metodo.upper(),
-                    url,
-                    headers=cab,
-                    data=payload if not isinstance(payload, (bytes, str)) else None,
-                    content=payload if isinstance(payload, (bytes, str)) else None,
-                    json=json_body,
-                    allow_redirects=permitir_redirect,
-                    proxies={"https": proxy, "http": proxy} if proxy else None,
-                )
+                extra: dict[str, Any] = {
+                    "timeout": plazo,
+                    "verify": False,
+                    "allow_redirects": permitir_redirect,
+                }
+                if imp_actual:
+                    extra["impersonate"] = imp_actual
+                if json_body is not None:
+                    extra["json"] = json_body
+                elif payload is not None:
+                    extra["data"] = payload
+                if proxy:
+                    extra["proxies"] = {"https": proxy, "http": proxy}
+                r = s.request(metodo.upper(), url, headers=cab, **extra)
                 _guardar_cookies(host, s.cookies)
                 crudo = r.content or b""
                 if len(crudo) > MAX_BYTES:
