@@ -251,7 +251,7 @@ def hash160(b):
 
 def _pub(clave_hex, comprimida):
     pub = ekeys.PrivateKey(bytes.fromhex(clave_hex)).public_key.to_bytes()
-    return comprimir(pub) if comprimida else pub
+    return comprimir(pub) if comprimida else b"\x04" + pub
 
 
 def p2pkh(clave_hex, net_ver, comprimida=True):
