@@ -35,6 +35,7 @@ from eth_utils import keccak
 SALIDA = "/data/crypto-resultados.jsonl"
 BUENAS = "/data/crypto-buenas.txt"
 SIN_GAS = "/data/crypto-sin-gas.txt"
+PROGRESO = "/data/progreso.json"
 AVISO = float(os.environ.get("AVISO_USD", "1"))
 
 HEX64 = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
@@ -91,6 +92,14 @@ def arg(nombre, defecto=None):
 def sumar(clave, n=1):
     with _CL:
         CONTADOR[clave] = CONTADOR.get(clave, 0) + n
+
+
+def progreso(hechas, total):
+    try:
+        with open(PROGRESO, "w", encoding="utf-8") as f:
+            json.dump({"hechas": hechas, "total": total, "t": time.time()}, f)
+    except Exception:
+        pass
 
 
 def precios():
@@ -476,19 +485,18 @@ def main():
     if "--sacar" in sys.argv:
         import fuentes
         n = fuentes.recolectar(int(arg("--paginas", "2")), int(arg("--max", "300")))
-        raise SystemExit("añadidas %d claves a la cola" % n)
+        print("añadidas %d claves a la cola" % n)
+        return
     if "--purgar-cache" in sys.argv:
         n = cache.purgar(int(arg("--purgar-cache", "90")))
-        raise SystemExit("purgadas %d filas, quedan %d" % (n, cache.total()))
+        print("purgadas %d filas, quedan %d" % (n, cache.total()))
+        return
     if len(sys.argv) < 2:
         raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]")
 
     hilos = int(arg("--hilos", "6"))
     umbral = float(arg("--umbral", "0.5"))
-    if "--sin-cache" in sys.argv:
-        REUSAR = 0
-    else:
-        REUSAR = int(arg("--reusar", "30"))
+    REUSAR = 0 if "--sin-cache" in sys.argv else int(arg("--reusar", "30"))
 
     with open(sys.argv[1], encoding="utf-8") as f:
         lineas = [l.strip() for l in f if l.strip()]
@@ -503,6 +511,7 @@ def main():
                     pass
 
     pendientes = [l for l in lineas if l not in hechas]
+    progreso(0, len(pendientes))
     print("%d pendientes de %d, cache %d filas, reuso %d dias, aviso %s USD"
           % (len(pendientes), len(lineas), cache.total(), REUSAR,
              "%.2f" % AVISO if avisos.activo() else "sin telegram"), flush=True)
@@ -513,18 +522,26 @@ def main():
         except Exception as ex:
             return {"entrada": e, "error": str(ex)[:90]}
 
+    cont = 0
     with cf.ThreadPoolExecutor(max_workers=hilos) as ex:
-        for r in ex.map(tarea, pendientes):
+        futuros = [ex.submit(tarea, e) for e in pendientes]
+        for fut in cf.as_completed(futuros):
+            r = fut.result()
+            cont += 1
+            progreso(cont, len(pendientes))
             if r.get("error"):
                 anotar({"entrada": r["entrada"], "usd": 0, "error": r["error"],
                         "ts": datetime.now(timezone.utc).isoformat()})
-                print("%-22s error %s" % (r["entrada"][:22], r["error"]), flush=True)
+                print("%d/%d %-16s error %s" % (cont, len(pendientes),
+                                                r["entrada"][:16], r["error"]), flush=True)
                 continue
             anotar({**r, "ts": datetime.now(timezone.utc).isoformat()})
-            if r["usd"] >= umbral:
-                etiqueta = "SIN GAS" if r.get("sin_gas") else "COBRA"
-                print("%-22s %s %.2f USD %s %s" % (r["entrada"][:22], etiqueta, r["usd"],
-                                                   r["cadena"], r["direccion"]), flush=True)
+            marca = "COBRA" if r["usd"] >= umbral else "vacia"
+            if r.get("sin_gas"):
+                marca = "SIN GAS"
+            print("%d/%d %-16s %-7s %.2f USD %s"
+                  % (cont, len(pendientes), r["entrada"][:16], marca, r["usd"],
+                     r["direccion"]), flush=True)
 
     print("consultadas %d, evitadas %d" % (CONTADOR["consultadas"], CONTADOR["evitadas"]))
 
