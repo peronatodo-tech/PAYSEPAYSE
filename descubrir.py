@@ -5,8 +5,6 @@ Uso: python3 /app/descubrir.py [--card 0000000000000000] [--pin 0000]
 """
 import json
 import sys
-import time
-from urllib.parse import urlparse
 
 URL = "https://www.paysafecard.com/es-es/consulta-de-saldo/"
 UA = ("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 "
@@ -42,12 +40,9 @@ def main():
 
         def al_pedir(req):
             if req.resource_type in ("xhr", "fetch"):
-                CAPTURAS.append({
-                    "metodo": req.method,
-                    "url": req.url,
-                    "cabeceras": dict(req.headers),
-                    "cuerpo": req.post_data or "",
-                })
+                CAPTURAS.append({"metodo": req.method, "url": req.url,
+                                 "cabeceras": dict(req.headers),
+                                 "cuerpo": req.post_data or ""})
 
         def al_responder(res):
             for c in CAPTURAS:
@@ -75,8 +70,7 @@ def main():
         if len(pines) > 1:
             pines[-1].fill(pin)
 
-        botones = pg.query_selector_all("button[type=submit],input[type=submit],button")
-        for b in botones:
+        for b in pg.query_selector_all("button[type=submit],input[type=submit],button"):
             if b.is_visible():
                 b.click()
                 break
