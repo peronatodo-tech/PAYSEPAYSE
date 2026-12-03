@@ -17,6 +17,7 @@ COLA = os.path.join(DATOS, "cola.txt")
 ENTRADAS = os.path.join(DATOS, "claves.txt")
 BUENAS = os.path.join(DATOS, "crypto-buenas.txt")
 SINGAS = os.path.join(DATOS, "crypto-sin-gas.txt")
+ERRORES = os.path.join(DATOS, "crypto-errores.txt")
 TODO = os.path.join(DATOS, "crypto-resultados.jsonl")
 PROG = os.path.join(DATOS, "progreso.json")
 
@@ -46,8 +47,11 @@ a{color:#58a6ff;font-size:13px;display:block;padding:6px 0}
 .barra{height:14px;background:#161b22;border:1px solid #30363d;border-radius:7px;overflow:hidden}
 .lleno{height:100%;width:0;background:#238636;transition:width .4s}
 #pct{font:600 13px ui-monospace,monospace;color:#58a6ff}
+#aviso{display:none;background:#4a1d1d;border:1px solid #b62324;border-radius:8px;
+padding:8px;font-size:13px;margin:8px 0}
 </style></head><body>
 <h1>Validador crypto</h1>
+<div id="aviso">APP_PASS vacia: el panel esta abierto a quien tenga la URL.</div>
 
 <h2>1. Recoger de internet</h2>
 <div class="fila">Maximo <input id="max" value="60"> paginas <input id="pag" value="2"></div>
@@ -57,6 +61,7 @@ a{color:#58a6ff;font-size:13px;display:block;padding:6px 0}
 <textarea id="ent" placeholder="Una clave o semilla por linea. Si lo dejas vacio se usa la cola."></textarea>
 <button onclick="barrer(1)">Barrer estas</button>
 <button class="alt" onclick="barrer(0)">Barrer la cola</button>
+<button class="warn" onclick="probar()">Probar vectores</button>
 
 <h2>3. Avance</h2>
 <div class="caja">
@@ -73,6 +78,7 @@ a{color:#58a6ff;font-size:13px;display:block;padding:6px 0}
 <h2>5. Descargas</h2>
 <a href="/api/descargar/buenas">Con dinero (txt)</a>
 <a href="/api/descargar/singas">Sin gas (txt)</a>
+<a href="/api/descargar/errores">Errores (txt)</a>
 <a href="/api/descargar/cola">Cola recogida (txt)</a>
 <a href="/api/descargar/todo">Todo el detalle (jsonl)</a>
 
@@ -84,10 +90,12 @@ async function sacar(){const j=await pedir('/api/sacar',{max:+$('#max').value,pa
 if(!j.ok)alert(j.error);refresca()}
 async function barrer(usarCola){const j=await pedir('/api/barrer',{entradas:$('#ent').value,cola:!usarCola});
 if(!j.ok)alert(j.error);refresca()}
+async function probar(){const j=await pedir('/api/probar');if(!j.ok)alert(j.error);refresca()}
 async function parar(){await pedir('/api/parar');refresca()}
 async function purgar(){const j=await pedir('/api/purgar');alert(j.mensaje||j.error)}
 async function refresca(){
  const r=await fetch('/api/estado');const j=await r.json();
+ if(j.abierto)$('#aviso').style.display='block';
  $('#log').textContent=(j.log||[]).join('\\n')||'parado';
  if(j.modo)$('#log').textContent='EN MARCHA: '+j.modo+'\\n'+$('#log').textContent;
  const p=j.prog||{};const h=p.hechas||0,t=p.total||0;
@@ -170,13 +178,13 @@ def lanzar(cmd, modo):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    PUBLICAS = ("/salud",)
+    PUBLICAS = ("/salud", "/health")
 
     def log_message(self, *a):
         pass
 
     def _auth(self):
-        if not USUARIO:
+        if not USUARIO or not CLAVE:
             return True
         c = self.headers.get("Authorization") or ""
         if not c.startswith("Basic "):
@@ -204,7 +212,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return
-        if ruta == "/salud":
+        if ruta in ("/salud", "/health"):
             return _texto(self, "ok")
         if ruta == "/":
             return _texto(self, PAGINA, "text/html; charset=utf-8")
@@ -218,6 +226,7 @@ class H(BaseHTTPRequestHandler):
                     prog = {}
             with LOCK:
                 return _json(self, {"modo": EST.get("modo", ""), "prog": prog,
+                                    "abierto": not (USUARIO and CLAVE),
                                     "log": list(LOG)[-150:]})
         if ruta == "/api/hallazgos":
             t = ""
@@ -229,6 +238,8 @@ class H(BaseHTTPRequestHandler):
             return _descarga(self, BUENAS, "con-dinero.txt")
         if ruta == "/api/descargar/singas":
             return _descarga(self, SINGAS, "sin-gas.txt")
+        if ruta == "/api/descargar/errores":
+            return _descarga(self, ERRORES, "errores.txt")
         if ruta == "/api/descargar/cola":
             return _descarga(self, COLA, "cola.txt")
         if ruta == "/api/descargar/todo":
@@ -266,6 +277,11 @@ class H(BaseHTTPRequestHandler):
                               "--hilos", "4"], "barriendo saldos")
             return _json(self, {"ok": ok, "error": err})
 
+        if ruta == "/api/probar":
+            ok, err = lanzar(["python", "-u", "/app/validador_crypto.py", "--probar"],
+                             "probando vectores")
+            return _json(self, {"ok": ok, "error": err})
+
         if ruta == "/api/parar":
             with LOCK:
                 p = EST.get("proc")
@@ -284,6 +300,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.makedirs(DATOS, exist_ok=True)
+    if not (USUARIO and CLAVE):
+        print("AVISO: APP_USER o APP_PASS vacios, el panel queda abierto", flush=True)
     puerto = int(os.environ.get("PORT", "8080"))
     print("escuchando en", puerto, flush=True)
     ThreadingHTTPServer(("0.0.0.0", puerto), H).serve_forever()
