@@ -103,6 +103,13 @@ def lineas_resultado(limite=400):
     return regs[-limite:]
 
 
+def texto_resultado():
+    filas = []
+    for x in lineas_resultado(5000):
+        filas.append("%s\t%s\t%s" % (x.get("card", ""), x.get("estado", ""), x.get("saldo") or ""))
+    return ("\n".join(filas) + ("\n" if filas else ""))
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -166,12 +173,9 @@ class H(BaseHTTPRequestHandler):
         if ruta == "/api/resultados":
             return self._json({"registros": lineas_resultado()})
         if ruta == "/descarga":
-            datos = b""
-            if os.path.isfile(SALIDA):
-                with open(SALIDA, "rb") as f:
-                    datos = f.read()
-            return self._enviar(200, datos, "application/x-ndjson",
-                                {"Content-Disposition": 'attachment; filename="psc-resultados.jsonl"'})
+            datos = texto_resultado().encode("utf-8")
+            return self._enviar(200, datos, "text/plain; charset=utf-8",
+                                {"Content-Disposition": 'attachment; filename="psc-resultados.txt"'})
         return self._enviar(404, "no encontrado", "text/plain")
 
     def do_POST(self):
