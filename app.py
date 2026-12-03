@@ -17,9 +17,11 @@ COLA = os.path.join(DATOS, "cola.txt")
 ENTRADAS = os.path.join(DATOS, "claves.txt")
 BUENAS = os.path.join(DATOS, "crypto-buenas.txt")
 SINGAS = os.path.join(DATOS, "crypto-sin-gas.txt")
+TODO = os.path.join(DATOS, "crypto-resultados.jsonl")
+PROG = os.path.join(DATOS, "progreso.json")
 
 EST = {"proc": None, "modo": "", "inicio": 0.0}
-LOG = deque(maxlen=500)
+LOG = deque(maxlen=600)
 LOCK = threading.Lock()
 
 PAGINA = """<!doctype html><html lang="es"><head><meta charset="utf-8">
@@ -29,37 +31,50 @@ PAGINA = """<!doctype html><html lang="es"><head><meta charset="utf-8">
 body{margin:0;padding:12px;background:#0b0f14;color:#e5e7eb;font:15px/1.5 system-ui}
 h1{font-size:17px;margin:0 0 12px}
 h2{font-size:12px;color:#58a6ff;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.06em}
-textarea{width:100%;height:120px;padding:10px;border-radius:8px;border:1px solid #30363d;
+textarea{width:100%;height:110px;padding:10px;border-radius:8px;border:1px solid #30363d;
 background:#161b22;color:#e5e7eb;font:13px ui-monospace,monospace}
-input{width:70px;padding:8px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb}
+input{width:72px;padding:8px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e5e7eb}
 button{min-height:46px;padding:10px 16px;border:0;border-radius:8px;background:#238636;
 color:#fff;font-weight:600;font-size:15px;margin:8px 6px 0 0}
 button.alt{background:#1f6feb}button.warn{background:#9e6a03}button.rojo{background:#b62324}
 pre{background:#010409;border:1px solid #30363d;border-radius:8px;padding:10px;
 font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;
-max-height:280px;overflow:auto;margin:6px 0}
-a{color:#58a6ff;font-size:13px;margin-right:12px}
-.fila{display:flex;gap:8px;align-items:center;font-size:13px;color:#9ca3af}
+max-height:300px;overflow:auto;margin:6px 0}
+a{color:#58a6ff;font-size:13px;display:block;padding:6px 0}
+.fila{display:flex;gap:8px;align-items:center;font-size:13px;color:#9ca3af;flex-wrap:wrap}
+.caja{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px;margin:6px 0}
+.barra{height:14px;background:#161b22;border:1px solid #30363d;border-radius:7px;overflow:hidden}
+.lleno{height:100%;width:0;background:#238636;transition:width .4s}
+#pct{font:600 13px ui-monospace,monospace;color:#58a6ff}
 </style></head><body>
 <h1>Validador crypto</h1>
 
 <h2>1. Recoger de internet</h2>
-<div class="fila">Maximo <input id="max" value="30"> paginas <input id="pag" value="1"></div>
+<div class="fila">Maximo <input id="max" value="60"> paginas <input id="pag" value="2"></div>
 <button class="alt" onclick="sacar()">Recoger claves</button>
 
 <h2>2. Claves a mano (opcional)</h2>
-<textarea id="ent" placeholder="Una clave o semilla por linea. Si lo dejas vacio se usa la cola recogida."></textarea>
+<textarea id="ent" placeholder="Una clave o semilla por linea. Si lo dejas vacio se usa la cola."></textarea>
 <button onclick="barrer(1)">Barrer estas</button>
 <button class="alt" onclick="barrer(0)">Barrer la cola</button>
 
-<h2>3. Estado</h2>
+<h2>3. Avance</h2>
+<div class="caja">
+<div class="fila"><span id="pct">0%</span><span id="cuenta">0 / 0</span><span id="resta"></span></div>
+<div class="barra" style="margin-top:8px"><div class="lleno" id="lleno"></div></div>
+</div>
 <pre id="log">parado</pre>
 <button class="rojo" onclick="parar()">Parar</button>
 <button class="warn" onclick="purgar()">Purgar cache</button>
 
 <h2>4. Hallazgos</h2>
 <pre id="res">sin resultados</pre>
-<a href="/api/buenas">Descargar con dinero</a><a href="/api/singas">Descargar sin gas</a>
+
+<h2>5. Descargas</h2>
+<a href="/api/descargar/buenas">Con dinero (txt)</a>
+<a href="/api/descargar/singas">Sin gas (txt)</a>
+<a href="/api/descargar/cola">Cola recogida (txt)</a>
+<a href="/api/descargar/todo">Todo el detalle (jsonl)</a>
 
 <script>
 const $=s=>document.querySelector(s);
@@ -75,6 +90,12 @@ async function refresca(){
  const r=await fetch('/api/estado');const j=await r.json();
  $('#log').textContent=(j.log||[]).join('\\n')||'parado';
  if(j.modo)$('#log').textContent='EN MARCHA: '+j.modo+'\\n'+$('#log').textContent;
+ const p=j.prog||{};const h=p.hechas||0,t=p.total||0;
+ const pc=t?Math.round(h*100/t):0;
+ $('#lleno').style.width=pc+'%';$('#pct').textContent=pc+'%';
+ $('#cuenta').textContent=h+' / '+t;
+ if(h&&t&&p.t){const ritmo=h/((Date.now()/1000)-p.t+1);const falta=(t-h)/ritmo;
+  $('#resta').textContent=falta>0?'quedan ~'+Math.ceil(falta/60)+' min':'';}
  const q=await fetch('/api/hallazgos');$('#res').textContent=await q.text();
 }
 setInterval(refresca,2000);refresca();
@@ -94,6 +115,22 @@ def _texto(h, cuerpo, tipo="text/plain; charset=utf-8", cod=200):
     b = (cuerpo or "sin resultados aun").encode("utf-8", "ignore")
     h.send_response(cod)
     h.send_header("Content-Type", tipo)
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    h.wfile.write(b)
+
+
+def _descarga(h, ruta, nombre):
+    t = ""
+    if os.path.isfile(ruta):
+        with open(ruta, encoding="utf-8", errors="ignore") as f:
+            t = f.read()
+    if not t.strip():
+        t = "sin resultados aun\n"
+    b = t.encode("utf-8")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/plain; charset=utf-8")
+    h.send_header("Content-Disposition", 'attachment; filename="%s"' % nombre)
     h.send_header("Content-Length", str(len(b)))
     h.end_headers()
     h.wfile.write(b)
@@ -172,27 +209,30 @@ class H(BaseHTTPRequestHandler):
         if ruta == "/":
             return _texto(self, PAGINA, "text/html; charset=utf-8")
         if ruta == "/api/estado":
+            prog = {}
+            if os.path.isfile(PROG):
+                try:
+                    with open(PROG, encoding="utf-8") as f:
+                        prog = json.load(f)
+                except Exception:
+                    prog = {}
             with LOCK:
-                return _json(self, {"modo": EST.get("modo", ""),
-                                    "log": list(LOG)[-120:]})
+                return _json(self, {"modo": EST.get("modo", ""), "prog": prog,
+                                    "log": list(LOG)[-150:]})
         if ruta == "/api/hallazgos":
             t = ""
             if os.path.isfile(BUENAS):
                 with open(BUENAS, encoding="utf-8", errors="ignore") as f:
                     t = "".join(f.readlines()[-40:])
             return _texto(self, t)
-        if ruta == "/api/buenas":
-            t = ""
-            if os.path.isfile(BUENAS):
-                with open(BUENAS, encoding="utf-8", errors="ignore") as f:
-                    t = f.read()
-            return _texto(self, t)
-        if ruta == "/api/singas":
-            t = ""
-            if os.path.isfile(SINGAS):
-                with open(SINGAS, encoding="utf-8", errors="ignore") as f:
-                    t = f.read()
-            return _texto(self, t)
+        if ruta == "/api/descargar/buenas":
+            return _descarga(self, BUENAS, "con-dinero.txt")
+        if ruta == "/api/descargar/singas":
+            return _descarga(self, SINGAS, "sin-gas.txt")
+        if ruta == "/api/descargar/cola":
+            return _descarga(self, COLA, "cola.txt")
+        if ruta == "/api/descargar/todo":
+            return _descarga(self, TODO, "detalle.jsonl")
         return _json(self, {"error": "404"}, 404)
 
     def do_POST(self):
@@ -202,8 +242,8 @@ class H(BaseHTTPRequestHandler):
         d = self._cuerpo()
 
         if ruta == "/api/sacar":
-            tope = max(1, min(int(d.get("max") or 30), 500))
-            pags = max(1, min(int(d.get("paginas") or 1), 5))
+            tope = max(1, min(int(d.get("max") or 60), 600))
+            pags = max(1, min(int(d.get("paginas") or 2), 5))
             ok, err = lanzar(["python", "-u", "/app/validador_crypto.py", "--sacar",
                               "--max", str(tope), "--paginas", str(pags)],
                              "recogiendo claves")
