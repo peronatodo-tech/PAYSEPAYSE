@@ -3,9 +3,11 @@
 
 Cubre BTC, LTC, DOGE, BCH, ETH, BSC, Polygon, Arbitrum, Base, Optimism, TRON y SOL.
 Comprueba moneda nativa y tokens USDT/USDC/DAI/BUSD.
+Usa cache local: lo vacio no se repite hasta que caduca.
 
 Uso: python3 /app/validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]
      python3 /app/validador_crypto.py --probar
+     python3 /app/validador_crypto.py --purgar-cache 90
 Entrada: clave hex de 64, WIF, o frase semilla de 12/24 palabras.
 """
 import concurrent.futures as cf
@@ -19,6 +21,7 @@ import time
 from datetime import datetime, timezone
 
 import base58
+import cache
 import transporte
 from bech32 import bech32_encode, convertbits
 from bip_utils import (Bip39SeedGenerator, Bip44, Bip44Changes, Bip44Coins,
@@ -29,6 +32,7 @@ from eth_utils import keccak
 
 SALIDA = "/data/crypto-resultados.jsonl"
 BUENAS = "/data/crypto-buenas.txt"
+SIN_GAS = "/data/crypto-sin-gas.txt"
 
 HEX64 = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
 SEMILLA = re.compile(r"^[a-z]+(?: [a-z]+){11,23}$")
@@ -67,6 +71,10 @@ _PL = threading.Lock()
 SIMBOLO = {"ETH": "ETH", "BSC": "BNB", "POLYGON": "POL", "ARBITRUM": "ETH",
            "BASE": "ETH", "OPTIMISM": "ETH", "TRON": "TRX", "SOL": "SOL"}
 
+REUSAR = 30
+CONTADOR = {"evitadas": 0, "consultadas": 0}
+_CL = threading.Lock()
+
 
 def arg(nombre, defecto=None):
     if nombre in sys.argv:
@@ -75,6 +83,11 @@ def arg(nombre, defecto=None):
         except IndexError:
             pass
     return defecto
+
+
+def sumar(clave, n=1):
+    with _CL:
+        CONTADOR[clave] = CONTADOR.get(clave, 0) + n
 
 
 def precios():
@@ -112,10 +125,15 @@ def anotar(r):
                                             r.get("cadena", ""), r.get("direccion", "")))
             f.flush()
             os.fsync(f.fileno())
+    if r.get("sin_gas"):
+        with open(SIN_GAS, "a", encoding="utf-8") as f:
+            f.write("%s\t%.2f\t%s\t%s\n" % (r["entrada"], r["usd"],
+                                            r.get("cadena", ""), r.get("direccion", "")))
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def comprimir(pub64):
-    """Clave publica de 64 bytes (X||Y) a formato comprimido de 33 bytes."""
     x, y = pub64[:32], pub64[32:]
     return bytes([2 + (y[-1] & 1)]) + x
 
@@ -125,14 +143,12 @@ def hash160(b):
 
 
 def p2pkh(clave_hex, net_ver):
-    """Direccion P2PKH desde la CLAVE PRIVADA, derivando antes la publica."""
     pk = bytes.fromhex(clave_hex)
     pub = comprimir(ekeys.PrivateKey(pk).public_key.to_bytes())
     return base58.b58encode_check(net_ver + hash160(pub)).decode()
 
 
 def p2wpkh(clave_hex, hrp):
-    """Direccion bech32 P2WPKH desde la CLAVE PRIVADA."""
     pk = bytes.fromhex(clave_hex)
     pub = comprimir(ekeys.PrivateKey(pk).public_key.to_bytes())
     return bech32_encode(hrp, [0] + convertbits(hash160(pub), 8, 5))
@@ -254,6 +270,7 @@ def saldo_token(red, direccion, contrato, decimales):
 
 
 def saldo_utxo(url, direccion, escala=1e8):
+    """Devuelve (saldo, veces_que_recibio)."""
     try:
         r = transporte.pedir(url + direccion, plazo=15)
         if r.codigo == 200:
@@ -262,10 +279,11 @@ def saldo_utxo(url, direccion, escala=1e8):
             m = j.get("mempool_stats") or {}
             total = (c.get("funded_txo_sum", 0) - c.get("spent_txo_sum", 0)
                      + m.get("funded_txo_sum", 0) - m.get("spent_txo_sum", 0))
-            return total / escala
+            recibidos = c.get("funded_txo_count", 0) + m.get("funded_txo_count", 0)
+            return total / escala, recibidos
     except Exception:
         pass
-    return 0.0
+    return 0.0, 0
 
 
 def saldo_tron(direccion):
@@ -304,24 +322,34 @@ def revisar(entrada):
     detalle = []
     total = 0.0
     vistos = set()
+    sin_gas = False
 
     for cadena, direccion, material in lista:
         if (cadena, direccion) in vistos:
             continue
         vistos.add((cadena, direccion))
+
+        estado, _ = cache.consultar(direccion, REUSAR)
+        if estado == "vacia":
+            sumar("evitadas")
+            continue
+        sumar("consultadas")
+
         valor = 0.0
+        recibidos = 0
 
         if cadena.startswith("BTC"):
-            s = saldo_utxo("https://mempool.space/api/address/", direccion)
+            s, recibidos = saldo_utxo("https://mempool.space/api/address/", direccion)
             if not s:
-                s = saldo_utxo("https://blockstream.info/api/address/", direccion)
+                s, r2 = saldo_utxo("https://blockstream.info/api/address/", direccion)
+                recibidos = max(recibidos, r2)
             valor = s * PRECIOS.get("BTC", 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
                                 "cantidad": round(s, 8), "usd": round(valor, 2)})
 
         elif cadena.startswith("LTC"):
-            s = saldo_utxo("https://litecoinspace.org/api/address/", direccion)
+            s, recibidos = saldo_utxo("https://litecoinspace.org/api/address/", direccion)
             valor = s * PRECIOS.get("LTC", 0)
             if s:
                 detalle.append({"cadena": cadena, "direccion": direccion,
@@ -347,6 +375,7 @@ def revisar(entrada):
                 j = r.json() or {}
                 d = (j.get("data") or {}).get(pelada, {})
                 s = (d.get("address") or {}).get("balance", 0) / 1e8
+                recibidos = (d.get("address") or {}).get("transaction_count", 0)
             except Exception:
                 s = 0.0
             valor = s * PRECIOS.get("BCH", 0)
@@ -382,13 +411,16 @@ def revisar(entrada):
                     valor += v
                     detalle.append({"cadena": "%s-%s" % (cadena, simbolo), "direccion": direccion,
                                     "cantidad": round(st, 4), "usd": round(v, 2)})
+            if not s and valor > 0:
+                sin_gas = True
 
+        cache.guardar(direccion, "dinero" if valor > 0 else "vacia", recibidos, valor)
         total += valor
 
     mejor = max(detalle, key=lambda x: x["usd"]) if detalle else {}
     return {"entrada": entrada, "usd": round(total, 2),
             "cadena": mejor.get("cadena", ""), "direccion": mejor.get("direccion", ""),
-            "detalle": detalle}
+            "sin_gas": sin_gas, "detalle": detalle}
 
 
 def probar():
@@ -430,13 +462,21 @@ def probar():
 
 
 def main():
+    global REUSAR
     if "--probar" in sys.argv:
         raise SystemExit(probar())
+    if "--purgar-cache" in sys.argv:
+        n = cache.purgar(int(arg("--purgar-cache", "90")))
+        raise SystemExit("purgadas %d filas, quedan %d" % (n, cache.total()))
     if len(sys.argv) < 2:
         raise SystemExit("uso: validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]")
 
     hilos = int(arg("--hilos", "6"))
     umbral = float(arg("--umbral", "0.5"))
+    if "--sin-cache" in sys.argv:
+        REUSAR = 0
+    else:
+        REUSAR = int(arg("--reusar", "30"))
 
     with open(sys.argv[1], encoding="utf-8") as f:
         lineas = [l.strip() for l in f if l.strip()]
@@ -451,7 +491,8 @@ def main():
                     pass
 
     pendientes = [l for l in lineas if l not in hechas]
-    print("%d pendientes de %d" % (len(pendientes), len(lineas)), flush=True)
+    print("%d pendientes de %d, cache %d filas, reuso %d dias"
+          % (len(pendientes), len(lineas), cache.total(), REUSAR), flush=True)
 
     def tarea(e):
         try:
@@ -468,8 +509,11 @@ def main():
                 continue
             anotar({**r, "ts": datetime.now(timezone.utc).isoformat()})
             if r["usd"] >= umbral:
-                print("%-22s COBRA %.2f USD %s %s" % (r["entrada"][:22], r["usd"],
-                                                      r["cadena"], r["direccion"]), flush=True)
+                etiqueta = "SIN GAS" if r.get("sin_gas") else "COBRA"
+                print("%-22s %s %.2f USD %s %s" % (r["entrada"][:22], etiqueta, r["usd"],
+                                                   r["cadena"], r["direccion"]), flush=True)
+
+    print("consultadas %d, evitadas %d" % (CONTADOR["consultadas"], CONTADOR["evitadas"]))
 
 
 if __name__ == "__main__":
