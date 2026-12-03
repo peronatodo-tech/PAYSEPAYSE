@@ -33,7 +33,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;borde
 .ok{color:#3fb950}.no{color:#f85149}.mid{color:#d29922}
 </style></head><body>
 <h1>Validador paysafecard</h1>
-<input id="pin" placeholder="PIN por defecto" value="0000">
+<input id="pin" placeholder="PIN (solo si la tarjeta lo pide)" value="0000">
 <textarea id="tarjetas" placeholder="una tarjeta por linea"></textarea>
 <button id="b-desc" class="alt">1. Descubrir</button>
 <button id="b-val" class="alt">2. Validar</button>
@@ -47,7 +47,7 @@ const $=i=>document.getElementById(i);
 const api=(u,m,c)=>fetch(u,{method:m||'GET',headers:{'Content-Type':'application/json'},body:c?JSON.stringify(c):null}).then(r=>r.json());
 $('b-desc').onclick=async()=>{
  const primera=($('tarjetas').value.trim().split('\\n')[0]||'').trim();
- const d=await api('/api/descubrir','POST',{pin:$('pin').value||'0000',card:primera});
+ const d=await api('/api/descubrir','POST',{card:primera});
  $('estado').textContent=d.ok?'Descubriendo...':d.error};
 $('b-val').onclick=async()=>{const t=$('tarjetas').value.trim();if(!t)return;const d=await api('/api/validar','POST',{tarjetas:t,pin:$('pin').value||'0000'});$('estado').textContent=d.ok?'Validando...':d.error};
 $('b-parar').onclick=async()=>{await api('/api/parar','POST',{});$('estado').textContent='Parando...'};
@@ -184,8 +184,7 @@ class H(BaseHTTPRequestHandler):
         ruta = self.path.split("?")[0]
         cuerpo = self._cuerpo()
         if ruta == "/api/descubrir":
-            pin = (cuerpo.get("pin") or "0000").strip()
-            cmd = ["python", "-u", "/app/descubrir.py", "--pin", pin]
+            cmd = ["python", "-u", "/app/descubrir.py"]
             card = (cuerpo.get("card") or "").strip()
             if card:
                 cmd += ["--card", card]
