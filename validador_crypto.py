@@ -286,12 +286,24 @@ def direcciones_de(entrada):
 
     if WIF.match(entrada):
         bruto = base58.b58decode_check(entrada)
-        comprimida = len(bruto) == 34 and bruto[33] == 0x01
+        comprimida = len(bruto) == 34
         clave = (bruto[1:33] if bruto[0] in (0x80, 0xef) else bruto[:32]).hex()
-        salida = []
-        for cadena, direccion, material, _c in direcciones_de(clave):
-            salida.append((cadena, direccion, material, comprimida))
-        return salida
+        pk = bytes.fromhex(clave)
+        pub = ekeys.PrivateKey(pk).public_key.to_bytes()
+        out.append(("BTC", p2pkh(clave, b"\x00", comprimida), clave, comprimida))
+        out.append(("LTC", p2pkh(clave, b"\x30", comprimida), clave, comprimida))
+        out.append(("DOGE", p2pkh(clave, b"\x1e", comprimida), clave, comprimida))
+        out.append(("BCH", p2pkh(clave, b"\x00", comprimida), clave, comprimida))
+        if comprimida:
+            out.append(("BTC-bech32", p2wpkh(clave, "bc", True), clave, True))
+            out.append(("LTC-bech32", p2wpkh(clave, "ltc", True), clave, True))
+        evm = Account.from_key(pk).address
+        for red in REDES_EVM:
+            out.append((red, evm, clave, comprimida))
+        out.append(("TRON",
+                    base58.b58encode_check(b"\x41" + keccak(pub)[12:]).decode(),
+                    clave, comprimida))
+        return out
 
     if SEMILLA.match(entrada.lower()):
         m = " ".join(entrada.lower().split())
