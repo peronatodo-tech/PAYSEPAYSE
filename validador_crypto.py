@@ -3,9 +3,10 @@
 
 Cubre BTC, LTC, DOGE, BCH, ETH, BSC, Polygon, Arbitrum, Base, Optimism, TRON y SOL.
 Comprueba moneda nativa y tokens USDT/USDC/DAI/BUSD.
-Usa cache local: lo vacio no se repite hasta que caduca.
+Usa cache local y avisa por Telegram de los hallazgos.
 
 Uso: python3 /app/validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]
+     python3 /app/validador_crypto.py --sacar [--paginas 2] [--max 300]
      python3 /app/validador_crypto.py --probar
      python3 /app/validador_crypto.py --purgar-cache 90
 Entrada: clave hex de 64, WIF, o frase semilla de 12/24 palabras.
@@ -20,6 +21,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import avisos
 import base58
 import cache
 import transporte
@@ -33,6 +35,7 @@ from eth_utils import keccak
 SALIDA = "/data/crypto-resultados.jsonl"
 BUENAS = "/data/crypto-buenas.txt"
 SIN_GAS = "/data/crypto-sin-gas.txt"
+AVISO = float(os.environ.get("AVISO_USD", "1"))
 
 HEX64 = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
 SEMILLA = re.compile(r"^[a-z]+(?: [a-z]+){11,23}$")
@@ -131,6 +134,11 @@ def anotar(r):
                                             r.get("cadena", ""), r.get("direccion", "")))
             f.flush()
             os.fsync(f.fileno())
+    if r.get("usd", 0) >= AVISO:
+        avisos.enviar("HALLAZGO %.2f USD\n%s\n%s %s\n%s"
+                      % (r["usd"], r["entrada"], r.get("cadena", ""),
+                         r.get("direccion", ""),
+                         "SIN GAS, no movible tal cual" if r.get("sin_gas") else "movible"))
 
 
 def comprimir(pub64):
@@ -465,6 +473,10 @@ def main():
     global REUSAR
     if "--probar" in sys.argv:
         raise SystemExit(probar())
+    if "--sacar" in sys.argv:
+        import fuentes
+        n = fuentes.recolectar(int(arg("--paginas", "2")), int(arg("--max", "300")))
+        raise SystemExit("añadidas %d claves a la cola" % n)
     if "--purgar-cache" in sys.argv:
         n = cache.purgar(int(arg("--purgar-cache", "90")))
         raise SystemExit("purgadas %d filas, quedan %d" % (n, cache.total()))
@@ -491,8 +503,9 @@ def main():
                     pass
 
     pendientes = [l for l in lineas if l not in hechas]
-    print("%d pendientes de %d, cache %d filas, reuso %d dias"
-          % (len(pendientes), len(lineas), cache.total(), REUSAR), flush=True)
+    print("%d pendientes de %d, cache %d filas, reuso %d dias, aviso %s USD"
+          % (len(pendientes), len(lineas), cache.total(), REUSAR,
+             "%.2f" % AVISO if avisos.activo() else "sin telegram"), flush=True)
 
     def tarea(e):
         try:
