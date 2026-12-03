@@ -152,41 +152,50 @@ def pedir(
         payload = cuerpo
 
     t0 = time.time()
-    try:
-        with creq.Session(impersonate=imp, timeout=plazo, verify=False) as s:
-            for k, v in _cookies_host(host).items():
-                s.cookies.set(k, v, domain=host)
-            r = s.request(
-                metodo.upper(),
-                url,
-                headers=cab,
-                data=payload if not isinstance(payload, (bytes, str)) else None,
-                content=payload if isinstance(payload, (bytes, str)) else None,
-                json=json_body,
-                allow_redirects=permitir_redirect,
-                proxies={"https": proxy, "http": proxy} if proxy else None,
-            )
-            _guardar_cookies(host, s.cookies)
-            crudo = r.content or b""
-            if len(crudo) > MAX_BYTES:
-                crudo = crudo[:MAX_BYTES]
-            try:
-                texto = crudo.decode(r.encoding or "utf-8", errors="replace")
-            except Exception:
-                texto = crudo.decode("utf-8", errors="replace")
-            estado = _clasificar(r, texto)
-            ms = int((time.time() - t0) * 1000)
-            with _lock:
-                _contadores[host] = _contadores.get(host, 0) + 1
-            return Respuesta(estado=estado, codigo=r.status_code, url=str(r.url),
-                             cabeceras={k: v for k, v in r.headers.items()},
-                             cuerpo=crudo, texto=texto, ms=ms, impersonate=imp)
-    except Exception as e:
-        ms = int((time.time() - t0) * 1000)
-        with _lock:
-            _contadores[host] = _contadores.get(host, 0) + 1
-        return Respuesta(estado="error_red", codigo=0, url=url, ms=ms,
-                         impersonate=imp, error=f"{type(e).__name__}: {e}")
+    ultimo = ""
+
+    for imp_actual in (imp, None):
+        try:
+            opciones: dict[str, Any] = {"timeout": plazo, "verify": False}
+            if imp_actual:
+                opciones["impersonate"] = imp_actual
+            with creq.Session(**opciones) as s:
+                for k, v in _cookies_host(host).items():
+                    s.cookies.set(k, v, domain=host)
+                r = s.request(
+                    metodo.upper(),
+                    url,
+                    headers=cab,
+                    data=payload if not isinstance(payload, (bytes, str)) else None,
+                    content=payload if isinstance(payload, (bytes, str)) else None,
+                    json=json_body,
+                    allow_redirects=permitir_redirect,
+                    proxies={"https": proxy, "http": proxy} if proxy else None,
+                )
+                _guardar_cookies(host, s.cookies)
+                crudo = r.content or b""
+                if len(crudo) > MAX_BYTES:
+                    crudo = crudo[:MAX_BYTES]
+                try:
+                    texto = crudo.decode(r.encoding or "utf-8", errors="replace")
+                except Exception:
+                    texto = crudo.decode("utf-8", errors="replace")
+                estado = _clasificar(r, texto)
+                ms = int((time.time() - t0) * 1000)
+                with _lock:
+                    _contadores[host] = _contadores.get(host, 0) + 1
+                return Respuesta(estado=estado, codigo=r.status_code, url=str(r.url),
+                                 cabeceras={k: v for k, v in r.headers.items()},
+                                 cuerpo=crudo, texto=texto, ms=ms,
+                                 impersonate=imp_actual or "")
+        except Exception as e:
+            ultimo = "%s: %s" % (type(e).__name__, e)
+
+    ms = int((time.time() - t0) * 1000)
+    with _lock:
+        _contadores[host] = _contadores.get(host, 0) + 1
+    return Respuesta(estado="error_red", codigo=0, url=url, ms=ms,
+                     impersonate=imp, error=ultimo[:300])
 
 
 def peticiones_host(host: str) -> int:
