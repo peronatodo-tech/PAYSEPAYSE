@@ -8,6 +8,7 @@ Uso: python3 /app/validador_crypto.py claves.txt [--hilos 6] [--umbral 0.5]
 Entrada: clave hex de 64, WIF, o frase semilla de 12/24 palabras.
 """
 import concurrent.futures as cf
+import hashlib
 import json
 import os
 import re
@@ -16,10 +17,10 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import base58
 import transporte
 from bip_utils import (Bip39SeedGenerator, Bip44, Bip44Changes, Bip44Coins,
-                       Bip49, Bip49Coins, Bip84, Bip84Coins, P2PKHAddrEncoder,
-                       WifDecoder, WifPubKeyModes)
+                       Bip49, Bip49Coins, Bip84, Bip84Coins, WifDecoder)
 from eth_account import Account
 from eth_keys import keys as ekeys
 from eth_utils import keccak
@@ -110,8 +111,11 @@ def anotar(r):
 
 def btc_like(clave_hex, net_ver):
     pk = bytes.fromhex(clave_hex)
-    return P2PKHAddrEncoder.EncodeKey(pk, pub_key_mode=WifPubKeyModes.COMPRESSED,
-                                      net_ver=net_ver)
+    pub = ekeys.PrivateKey(pk).public_key.to_bytes()
+    x, y = pub[:32], pub[32:]
+    comp = bytes([2 + (y[-1] & 1)]) + x
+    h = hashlib.new("ripemd160", hashlib.sha256(comp).digest()).digest()
+    return base58.b58encode_check(net_ver + h).decode()
 
 
 def direcciones_de(entrada):
@@ -128,7 +132,7 @@ def direcciones_de(entrada):
         evm = Account.from_key(pk).address
         for red in REDES_EVM:
             out.append((red, evm, clave))
-        out.append(("TRON", __import__("base58").b58encode_check(b"\x41" + keccak(pub)[12:]).decode(), clave))
+        out.append(("TRON", base58.b58encode_check(b"\x41" + keccak(pub)[12:]).decode(), clave))
         return out
 
     if WIF.match(entrada):
