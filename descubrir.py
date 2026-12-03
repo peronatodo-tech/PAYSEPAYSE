@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Descubre el endpoint real de consulta de saldo y guarda su forma.
 
-Uso: python3 /app/descubrir.py [--card 0000000000000000] [--pin 0000]
+Uso: python3 /app/descubrir.py [--card 0000000000000000]
 """
+import base64
 import json
 import sys
 
@@ -22,9 +23,24 @@ def arg(nombre, defecto):
     return defecto
 
 
+def cuerpo_de(req):
+    try:
+        texto = req.post_data
+        if texto:
+            return texto
+    except Exception:
+        pass
+    try:
+        crudo = req.post_data_buffer
+        if crudo:
+            return "base64:" + base64.b64encode(crudo).decode()
+    except Exception:
+        pass
+    return ""
+
+
 def main():
     card = arg("--card", "0000000000000000")
-    pin = arg("--pin", "0000")
 
     from playwright.sync_api import sync_playwright
 
@@ -39,48 +55,73 @@ def main():
         pg = ctx.new_page()
 
         def al_pedir(req):
-            if req.resource_type in ("xhr", "fetch"):
+            try:
+                if req.resource_type not in ("xhr", "fetch", "document"):
+                    return
+                if "paysafecard" not in req.url:
+                    return
                 CAPTURAS.append({"metodo": req.method, "url": req.url,
                                  "cabeceras": dict(req.headers),
-                                 "cuerpo": req.post_data or ""})
+                                 "cuerpo": cuerpo_de(req)})
+            except Exception:
+                pass
 
         def al_responder(res):
-            for c in CAPTURAS:
-                if c["url"] == res.url and "estado" not in c:
-                    c["estado"] = res.status
-                    try:
-                        c["respuesta"] = res.text()[:2000]
-                    except Exception:
-                        c["respuesta"] = ""
+            try:
+                for c in CAPTURAS:
+                    if c["url"] == res.url and "estado" not in c:
+                        c["estado"] = res.status
+                        try:
+                            c["respuesta"] = res.text()[:2000]
+                        except Exception:
+                            c["respuesta"] = ""
+            except Exception:
+                pass
 
         pg.on("request", al_pedir)
         pg.on("response", al_responder)
 
         pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
-        pg.wait_for_timeout(3000)
+        pg.wait_for_timeout(4000)
 
         campos = pg.eval_on_selector_all(
             "input", "els => els.map(e => ({name: e.name, id: e.id, type: e.type, ph: e.placeholder}))")
         print("CAMPOS:", json.dumps(campos, ensure_ascii=False))
 
-        numeros = pg.query_selector_all("input[type=text],input[type=tel],input[inputmode=numeric]")
-        if numeros:
-            numeros[0].fill(card)
-        pines = pg.query_selector_all("input[type=password],input[type=tel]")
-        if len(pines) > 1:
-            pines[-1].fill(pin)
+        campo = (pg.query_selector("#balance-checker-input")
+                 or pg.query_selector("input[type=tel]")
+                 or pg.query_selector("input[type=text]"))
+        if campo:
+            campo.click()
+            campo.fill(card)
+            print("CAMPO RELLENO:", card)
+        else:
+            print("SIN CAMPO DE TARJETA")
 
-        for b in pg.query_selector_all("button[type=submit],input[type=submit],button"):
-            if b.is_visible():
-                b.click()
+        pg.wait_for_timeout(600)
+
+        pulsado = False
+        for sel in ("form button[type=submit]", "button[type=submit]",
+                    "#balance-checker-submit", "input[type=submit]"):
+            for b in pg.query_selector_all(sel):
+                if b.is_visible():
+                    b.click()
+                    pulsado = True
+                    break
+            if pulsado:
                 break
-        pg.wait_for_timeout(6000)
+        if not pulsado and campo:
+            campo.press("Enter")
+            pulsado = True
+        print("ENVIADO:", pulsado)
+
+        pg.wait_for_timeout(8000)
 
         resultado = {
             "url": URL,
             "campos": campos,
             "capturas": CAPTURAS,
-            "html_final": pg.content()[:4000],
+            "html_final": pg.content()[:5000],
             "captcha": bool(pg.query_selector(
                 "img[src*=captcha],iframe[src*=captcha],#captcha,[class*=captcha]")),
         }
