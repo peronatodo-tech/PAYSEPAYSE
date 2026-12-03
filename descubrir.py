@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""Descubre el endpoint real de consulta de saldo y guarda su forma.
+"""Descubre la forma del envio de consulta de saldo.
 
 Uso: python3 /app/descubrir.py [--card 0000000000000000]
 """
 import base64
 import json
+import re
 import sys
 
 URL = "https://www.paysafecard.com/es-es/consulta-de-saldo/"
 UA = ("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+
+TAPAR = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'languages', {get: () => ['es-ES', 'es', 'en']});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+window.chrome = {runtime: {}};
+const _q = navigator.permissions && navigator.permissions.query;
+if (_q) navigator.permissions.query = (p) => (
+  p.name === 'notifications'
+    ? Promise.resolve({state: Notification.permission})
+    : _q(p));
+"""
 
 CAPTURAS = []
 
@@ -45,7 +58,7 @@ def quitar_cookies(pg):
             b = pg.query_selector(sel)
             if b and b.is_visible():
                 b.click(force=True, timeout=3000)
-                pg.wait_for_timeout(800)
+                pg.wait_for_timeout(600)
         except Exception:
             pass
     try:
@@ -61,29 +74,51 @@ def quitar_cookies(pg):
         pass
 
 
+def token_captcha(pg):
+    for _ in range(30):
+        try:
+            t = pg.evaluate("""() => {
+                const e = document.querySelector('[name=g-recaptcha-response]');
+                if (e && e.value) return e.value;
+                if (window.grecaptcha && grecaptcha.getResponse) {
+                    const r = grecaptcha.getResponse();
+                    if (r) return r;
+                }
+                return '';
+            }""")
+            if t:
+                return t
+        except Exception:
+            pass
+        pg.wait_for_timeout(500)
+    return ""
+
+
 def main():
     card = arg("--card", "0000000000000000")
 
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
-        nav = pw.chromium.launch(headless=True, args=[
+        nav = pw.chromium.launch(headless=False, args=[
             "--no-sandbox", "--disable-dev-shm-usage",
-            "--disable-blink-features=AutomationControlled"])
+            "--disable-blink-features=AutomationControlled",
+            "--window-size=1280,1024"])
         ctx = nav.new_context(user_agent=UA, locale="es-ES",
                               viewport={"width": 412, "height": 915},
+                              device_scale_factor=2.6,
                               is_mobile=True, has_touch=True,
                               ignore_https_errors=True)
+        ctx.add_init_script(TAPAR)
         pg = ctx.new_page()
 
         def al_pedir(req):
             try:
-                if req.resource_type not in ("xhr", "fetch", "document"):
-                    return
                 if "paysafecard" not in req.url:
                     return
+                if req.resource_type not in ("xhr", "fetch", "document"):
+                    return
                 CAPTURAS.append({"metodo": req.method, "url": req.url,
-                                 "cabeceras": dict(req.headers),
                                  "cuerpo": cuerpo_de(req)})
             except Exception:
                 pass
@@ -94,7 +129,7 @@ def main():
                     if c["url"] == res.url and "estado" not in c:
                         c["estado"] = res.status
                         try:
-                            c["respuesta"] = res.text()[:2000]
+                            c["respuesta"] = res.text()[:3000]
                         except Exception:
                             c["respuesta"] = ""
             except Exception:
@@ -104,76 +139,103 @@ def main():
         pg.on("response", al_responder)
 
         pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
-        pg.wait_for_timeout(4000)
+        pg.wait_for_timeout(6000)
         quitar_cookies(pg)
-
-        campos = pg.eval_on_selector_all(
-            "input", "els => els.map(e => ({name: e.name, id: e.id, type: e.type, ph: e.placeholder}))")
-        print("CAMPOS:", json.dumps(campos, ensure_ascii=False))
 
         campo = (pg.query_selector("#balance-checker-input")
                  or pg.query_selector("input[type=tel]")
                  or pg.query_selector("input[type=text]"))
-        if campo:
-            try:
-                campo.click(force=True, timeout=5000)
-            except Exception:
-                pass
-            campo.fill(card, force=True, timeout=5000)
-            print("CAMPO RELLENO:", card)
-        else:
-            print("SIN CAMPO DE TARJETA")
+        if not campo:
+            print("SIN CAMPO")
+            return
+        try:
+            campo.click(force=True, timeout=5000)
+        except Exception:
+            pass
+        campo.fill(card, force=True, timeout=5000)
+        print("RELLENO", card)
 
-        pg.wait_for_timeout(800)
+        pg.wait_for_timeout(1200)
         quitar_cookies(pg)
 
-        pulsado = False
-        for sel in ("form button[type=submit]", "button[type=submit]",
-                    "#balance-checker-submit", "input[type=submit]"):
-            for b in pg.query_selector_all(sel):
+        tok = token_captcha(pg)
+        print("TOKEN:", "si" if tok else "no", len(tok))
+
+        boton = None
+        for b in pg.query_selector_all("button"):
+            try:
+                if not b.is_visible():
+                    continue
+                if re.search(r"consulta|comprobar|saldo|continuar|enviar|siguiente",
+                             (b.inner_text() or "").lower()):
+                    boton = b
+                    break
+            except Exception:
+                pass
+        if not boton:
+            for b in pg.query_selector_all("button[type=submit],form button"):
                 try:
                     if b.is_visible():
-                        b.click(force=True, timeout=4000)
-                        pulsado = True
+                        boton = b
                         break
                 except Exception:
                     pass
-            if pulsado:
-                break
 
-        if not pulsado:
+        if boton:
             try:
-                pg.evaluate("""() => {
-                    const f = document.querySelector('form');
-                    if (f && f.requestSubmit) f.requestSubmit();
-                    else if (f) f.submit();
-                }""")
-                pulsado = True
-                print("ENVIADO por requestSubmit")
+                boton.click(force=True, timeout=6000)
+                print("CLIC BOTON")
             except Exception as e:
-                print("SIN ENVIAR:", e)
+                print("CLIC FALLO:", str(e)[:120])
+                boton = None
 
-        pg.wait_for_timeout(9000)
+        if not boton:
+            try:
+                pg.evaluate("""(t) => {
+                    const f = document.querySelector('form');
+                    if (!f) return;
+                    let e = document.querySelector('[name=g-recaptcha-response]');
+                    if (!e) {
+                        e = document.createElement('textarea');
+                        e.name = 'g-recaptcha-response';
+                        e.style.display = 'none';
+                        f.appendChild(e);
+                    }
+                    e.value = t;
+                    if (f.requestSubmit) f.requestSubmit(); else f.submit();
+                }""", tok)
+                print("ENVIO MANUAL")
+            except Exception as e:
+                print("ENVIO MANUAL FALLO:", str(e)[:120])
+
+        pg.wait_for_timeout(12000)
+
+        texto = ""
+        try:
+            texto = pg.inner_text("body")[:3000]
+        except Exception:
+            pass
 
         resultado = {
             "url": URL,
-            "campos": campos,
             "capturas": CAPTURAS,
-            "html_final": pg.content()[:5000],
             "captcha": bool(pg.query_selector(
                 "img[src*=captcha],iframe[src*=captcha],#captcha,[class*=captcha]")),
+            "texto": texto,
+            "html_final": pg.content()[:6000],
         }
         with open("/data/psc-endpoint.json", "w", encoding="utf-8") as f:
             json.dump(resultado, f, ensure_ascii=False, indent=1)
 
         print("TITULO:", pg.title()[:120])
+        print("TEXTO:", re.sub(r"\s+", " ", texto)[:900])
         print("CAPTURAS:", len(CAPTURAS))
         for c in CAPTURAS:
-            print("---")
-            print(c["metodo"], c["url"][:300])
-            print("cuerpo:", (c["cuerpo"] or "")[:400])
-            print("estado:", c.get("estado"))
-            print("respuesta:", (c.get("respuesta") or "")[:400])
+            if "consulta-de-saldo" in c["url"] and c["metodo"] == "POST":
+                print("---")
+                print(c["metodo"], c["url"][:300])
+                print("estado:", c.get("estado"))
+                print("respuesta:", (c.get("respuesta") or "")[:1200])
 
         ctx.close()
         nav.close()
