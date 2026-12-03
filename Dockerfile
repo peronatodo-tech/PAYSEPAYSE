@@ -20,4 +20,5 @@ COPY . .
 RUN mkdir -p /data
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["python", "-u", "main.py"]
+EXPOSE 8080
+CMD ["python", "-u", "app.py"]
